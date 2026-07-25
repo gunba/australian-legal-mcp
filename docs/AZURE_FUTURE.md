@@ -5,9 +5,10 @@
 > Revalidate this adapter before any Azure return; it is preserved to retain
 > the hardened Bicep, Blob, identity, and recovery work.
 
-The current public Linode generation is schema-11 flat-int8 v22; Arroy v20 is
-its sole hosted rollback. Azure has not received either generation and no Azure
-resource exists.
+The current public Linode generation is schema-12 flat-int8
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`.
+Schema-11 v22 and Arroy v20 remain installed there for rollback. Azure has not
+received any of these generations, and no Azure resource exists.
 
 This preserved adapter would use Azure when the enterprise deployment decision
 requires it; Microsoft 365 Copilot itself does not require Azure hosting.

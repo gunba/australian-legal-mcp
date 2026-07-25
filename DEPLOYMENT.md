@@ -4,19 +4,17 @@ The hosted target is one Akamai Cloud (Linode) VPS in Sydney. The host is
 disposable; the corpus lives on a detachable, encrypted Block Storage volume
 and is never baked into an image.
 
-Schema-11 flat-int8 v22
+Schema-12 flat-int8 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`
+is active on the Linode. The host uses exact v0.20.1 V2 tools and verified image
+`ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4`.
+Service, Caddy, exact web UFW rules, and `auth-ready` are live; application port
+51235 remains loopback-only. All image, authentication, host-tool, and corpus
+journals are retired. Schema-11 v22
 `937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`
-is active on the Linode. The host uses exact v0.19.11 V2 tools and the
-independently verified digest-pinned v0.19.11 runtime image. Service, Caddy, exact web
-UFW rules, and `auth-ready` are live; application port 51235 remains
-loopback-only. All image, auth, host-tool, and corpus journals are retired.
-Arroy v20
+and Arroy v20
 `a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3`
-is the sole hosted rollback generation.
-
-Unreleased version 0.20.1 accepts schema 12 only and must not replace the
-live binary until a fresh generation with all ten `lexical/<source>.db`
-sidecars has passed strict local and one-shot image validation.
+remain installed for rollback.
 
 Private/public HarbourGrid, exact public routes,
 all-seven-tool/all-ten-source retrieval, live empty capability sets, reboot
@@ -80,9 +78,9 @@ generation to the target image digest and release template:
 
 ```bash
 sudo /usr/local/sbin/legal-mcp-update-image --pair-cutover \
-  --generation SCHEMA12_GENERATION \
+  --generation 624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33 \
   --expected-current-generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
-  --image ghcr.io/gunba/australian-legal-mcp@sha256:V020_DIGEST \
+  --image ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4 \
   --version 0.20.1 \
   --template /var/lib/legal-mcp-release/v0.20.1/infra/hosting/legal-mcp.container.template \
   < /path/to/current-probe-key
@@ -116,7 +114,7 @@ needed:
 ```bash
 sudo /usr/local/sbin/legal-mcp-update-image --pair-rollback --from-public \
   --generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
-  --expected-current-generation SCHEMA12_GENERATION \
+  --expected-current-generation 624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33 \
   --image ghcr.io/gunba/australian-legal-mcp@sha256:43be03afbdd78c509053200d0f61b35a1519e9d95f303b917f8023f4ae2a7470 \
   --version 0.19.11 \
   --template /var/lib/legal-mcp-release/v0.19.11/infra/hosting/legal-mcp.container.template \
@@ -233,16 +231,17 @@ SHA-512 manifest; the installer verifies both before package, firewall, or
 volume mutation:
 
 ```bash
-gh release download v0.19.11 --repo gunba/australian-legal-mcp \
+gh release download v0.20.1 --repo gunba/australian-legal-mcp \
   --pattern 'legal-mcp-*' --pattern SHA256SUMS
 sha256sum --check SHA256SUMS
 ```
 
-Immutable v0.19.11 exists at commit
-`893b06c20e5fc2f33ca7633e636023ccb5762745`; its checksums, attestation, labels,
-and hardened runtime were independently verified before deployment. Historical
-v0.18.1, v0.19.0, v0.19.2, and v0.19.10 evidence remains labelled with
-the software that produced it.
+Immutable v0.20.1 exists at commit
+`4841ac74871a5defed2c9a5fead27a3c67271f24`; its checksums, attestation, labels,
+hardened runtime, atomic pair transition, and cold reboot recovery were verified
+before final acceptance. Immutable v0.19.11 remains the schema-11 rollback
+release. Historical v0.18.1, v0.19.0, v0.19.2, and v0.19.10 evidence remains
+labelled with the software that produced it.
 
 Verify the attestation before deployment:
 

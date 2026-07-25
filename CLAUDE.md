@@ -85,21 +85,19 @@ scripts/deploy-generation.sh \
   --host legal-mcp-publisher@HOST
 ```
 
-Unreleased version 0.20.1 accepts schema 12 only and needs a fresh generation
-before activation. Exact document-scoped FTS narrowing preserves wildcard and
-case-insensitive scope semantics. The released v0.19.11 schema-11
-chunker-format-6 flat-int8 v22 generation
-`937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939` remains
-active on the Linode with its matching binary. Arroy v20
-`a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3` is the
-sole hosted rollback generation. Retain local v19 with its matching v0.18.1
-binary/image as the schema-10 disaster-recovery fallback; the schema-11 binary
+Version 0.20.1 accepts schema 12 only. Chunker-format-9 flat-int8 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33` is
+active on the Linode with its matching image. Cross the schema-11 boundary only
+through the atomic pair coordinator. The v0.19.11/schema-11 v22 pair and Arroy
+v20 remain installed for rollback. Retain local v19 with its matching v0.18.1
+binary/image as the schema-10 disaster-recovery fallback; a schema-11 binary
 cannot roll back to schema 10.
 
-Immutable v0.19.11 release assets and OCI attestations were independently
+Immutable v0.20.1 release assets and OCI attestations were independently
 verified. Its exact host tools and digest-pinned image are live. Live bounding,
-effective, inheritable, and permitted capability sets are empty. The prior `second-client`
-and `enterprise-laptop` keys are revoked and must not be restored.
+effective, inheritable, and permitted capability sets are empty. The prior
+`second-client` and `enterprise-laptop` keys are revoked and must not be
+restored.
 
 The unpacked model is under `data/models/mdbr-leaf-ir-standard`. Maintainer
 builds use deterministic FP32 ONNX, TensorRT FP16, CUDA fallback, lossless

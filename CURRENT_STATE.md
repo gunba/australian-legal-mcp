@@ -1,8 +1,8 @@
 # Current state
 
-Updated 2026-07-25 for the validated v0.20.1 schema-12 lexical cutover. The
-immutable v0.19.11 schema-11 v22 runtime remains hosted until the matching
-v0.20.1 image and validated schema-12 generation are deployed as one pair.
+Updated 2026-07-25 after the v0.20.1 schema-12 lexical cutover passed its
+atomic production transition and cold reboot proof. The immutable v0.19.11
+schema-11 v22 pair remains installed for rollback.
 
 ## Implemented product
 
@@ -154,7 +154,7 @@ strict Clippy, audit/deny, npm allowlisting, and workspace packaging pass.
 
 ## V20 corpus
 
-The sole hosted rollback generation is
+The older hosted rollback generation retained behind schema-11 v22 is
 `a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3`:
 
 - minimum client 0.19.0, index `2026.07.14`, schema 11, and the unchanged
@@ -192,12 +192,12 @@ The active v22, v21 rollback parent, hosted Arroy v20 source, v19 DR corpus,
 canonical source workspaces, models, deployment state, logs, and validation
 evidence were retained.
 
-## Validated schema-12 release candidate
+## Hosted schema-12 release
 
-The final chunker-format-9 generation is
+The active chunker-format-9 generation is
 `624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`:
 
-- schema 12, index `2026.07.24`, and minimum client v0.20.1;
+- schema 12, index `2026.07.24`, and minimum client v0.20.0;
 - 409,549 documents, 7,588,730 chunks/embeddings, and 20,943 definitions;
 - 15,635,169,280-byte `legal.db`, SHA-256
   `5c4984ee7651dbec6f26988982f594873691ecb574cb217f407c5de6d2a9fd9e`;
@@ -207,13 +207,16 @@ The final chunker-format-9 generation is
   isolated activation, strict CUDA startup, all-seven-tool HarbourGrid, and
   cold lexical validation passed.
 
-HarbourGrid completed with zero failures. Warm p95 was 15.316 ms for hybrid
-search, 7.956 ms for keyword search, and 6.817 ms for retrieval. The v0.20.0
-production proof failed closed when the 300-second health start period expired
-during strict validation on the hosted block volume. Reviewed recovery restored
-and republished the exact v0.19.11/schema-11 pair. Version 0.20.1 gives health,
-service, authentication, deployment, and pair readiness 1,200 seconds; production
-remains on v0.19.11 until that patch passes the full release and pair gates.
+Local HarbourGrid completed with zero failures. Warm p95 was 15.316 ms for
+hybrid search, 7.956 ms for keyword search, and 6.817 ms for retrieval. The
+v0.20.0 production proof failed closed when the 300-second health start period
+expired during strict validation on the hosted block volume. Reviewed recovery
+restored and republished the exact v0.19.11/schema-11 pair. Version 0.20.1 gives
+health, service, authentication, deployment, and pair readiness 1,200 seconds.
+Its atomic pair transition, explicit authentication recovery, public
+HarbourGrid, all-seven-tool/all-ten-source probe, and cold reboot recovery all
+passed. Public HarbourGrid p95 was 240.010 ms for hybrid search, 181.286 ms for
+keyword search, and 268.674 ms for retrieval.
 
 ## V22 released corpus
 
@@ -337,15 +340,20 @@ Exact v0.19.10 host tools committed v22
 Immutable v0.19.11 then advanced the host tools and same-generation runtime to
 commit `893b06c20e5fc2f33ca7633e636023ccb5762745` and image
 `ghcr.io/gunba/australian-legal-mcp@sha256:43be03afbdd78c509053200d0f61b35a1519e9d95f303b917f8023f4ae2a7470`.
-Arroy v20 is the sole hosted rollback; every image/auth/host-tool/corpus journal
-is absent. The service is public through exact
-Caddy routes, port 51235 is host-loopback-only, and live bounding, effective,
-inheritable, and permitted capability sets are empty. Private and public
-HarbourGrid, typed formulas/assets, all seven tools, all ten source partitions,
-route denial, API-key revocation, and reboot recovery passed. Current key IDs
-are `local-pi` and `work-laptop`. The current Pi install passed an authenticated
-v22 stats call with `local-pi`; `enterprise-laptop` and `second-client` return
-401 and must remain revoked.
+
+The current public runtime is v0.20.1 commit
+`4841ac74871a5defed2c9a5fead27a3c67271f24`, image
+`ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4`,
+and schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`.
+The v0.19.11/schema-11 pair and Arroy v20 remain installed for rollback; every
+image, authentication, host-tool, and corpus journal is absent. The service is
+public through exact Caddy routes, port 51235 is host-loopback-only, the host
+`/run` is `noexec`, and live bounding, effective, inheritable, and permitted
+capability sets are empty. Typed formulas/assets, all seven tools, all ten
+source partitions, route denial, API-key authentication, public HarbourGrid,
+and cold reboot recovery passed. Current key IDs are `local-pi` and
+`work-laptop`; `enterprise-laptop` and `second-client` remain revoked.
 
 The HarbourGrid historical agent memorandum has completed substantive technical
 QA. It remains useful evaluation evidence but is not board-ready without the

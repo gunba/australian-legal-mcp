@@ -16,20 +16,19 @@ non-replaceable release is created. Linux requires glibc 2.27+; Windows requires
 the Microsoft Visual C++ 2015–2022 Redistributable. Publish and independently
 verify `SHA256SUMS` for every archive.
 
-The deployed software release is version 0.19.11. Immutable v0.19.11 release
-assets, OCI digest, labels, runtime, and attestation were independently verified
-and are live. V0.19.11 adds document-scoped FTS narrowing and a
-public-route-aware HarbourGrid probe; it does not change the corpus. Its
-host-tool contract
-advanced normally to v0.19.11. The service is public through authenticated
-Caddy routes, v22 is active, Arroy v20 is the sole hosted rollback, and all four
-live capability sets remain empty.
+The deployed software release is version 0.20.1 at commit
+`4841ac74871a5defed2c9a5fead27a3c67271f24`. Its release assets, OCI digest,
+labels, runtime, attestation, atomic pair transition, and cold reboot recovery
+were verified. The service is public through authenticated Caddy routes with
+schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`.
+Schema-11 v22 and Arroy v20 remain installed for rollback, and all four live
+capability sets are empty.
 
-Unreleased version 0.20.1 accepts schema 12 only. It requires ten
-manifest-bound lexical SQLite sidecars and a payload-only `legal.db`. Do not
-deploy it through an ordinary image-only or generation-only operation against
-the live schema-11 pair. Build and validate a fresh complete generation, then
-use the explicit pair transition below.
+Version 0.20.1 accepts schema 12 only. It requires ten manifest-bound lexical
+SQLite sidecars and a payload-only `legal.db`. Crossing the schema-11 boundary
+requires the explicit pair transition below; an ordinary image-only or
+generation-only operation is invalid.
 
 ## Canonical local data
 
@@ -247,9 +246,9 @@ ordinary deployment journal are intact:
 
 ```bash
 sudo /usr/local/sbin/legal-mcp-update-image --pair-cutover \
-  --generation SCHEMA12_GENERATION \
+  --generation 624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33 \
   --expected-current-generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
-  --image ghcr.io/gunba/australian-legal-mcp@sha256:V020_DIGEST \
+  --image ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4 \
   --version 0.20.1 \
   --template /var/lib/legal-mcp-release/v0.20.1/infra/hosting/legal-mcp.container.template \
   < /path/to/current-probe-key
@@ -293,7 +292,7 @@ generic machinery with the immutable v0.19.11 bundle and digest. Add
 ```bash
 sudo /usr/local/sbin/legal-mcp-update-image --pair-rollback --from-public \
   --generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
-  --expected-current-generation SCHEMA12_GENERATION \
+  --expected-current-generation 624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33 \
   --image ghcr.io/gunba/australian-legal-mcp@sha256:43be03afbdd78c509053200d0f61b35a1519e9d95f303b917f8023f4ae2a7470 \
   --version 0.19.11 \
   --template /var/lib/legal-mcp-release/v0.19.11/infra/hosting/legal-mcp.container.template \
@@ -304,13 +303,15 @@ Republish authentication explicitly after the rollback. Ordinary same-schema
 prepare, activate, abort, rollback, image, authentication, and bootstrap routes
 remain unchanged outside an active pair transaction.
 
-Flat-int8 v22 is active on the public Linode with exact v0.19.11 host tools and
-runtime image. Arroy v20 is the sole hosted rollback generation; all transaction
-journals are absent. All seven tools, all ten
-source partitions, formula assets, exact routes, private/public HarbourGrid,
-live empty capability sets, reboot recovery, and API-key revocation passed after
-cutover. Current key IDs are `local-pi` and `work-laptop`; `enterprise-laptop`
-and `second-client` must remain revoked.
+Schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`
+is active on the public Linode with exact v0.20.1 host tools and image
+`ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4`.
+Schema-11 v22 and Arroy v20 remain installed for rollback; all transaction
+journals are absent. All seven tools, all ten source partitions, formula assets,
+exact routes, public HarbourGrid, live empty capability sets, and cold reboot
+recovery passed. Current key IDs are `local-pi` and `work-laptop`;
+`enterprise-laptop` and `second-client` must remain revoked.
 
 ## Build semantics
 
