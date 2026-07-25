@@ -320,7 +320,7 @@ read_probe_key() {
 }
 
 wait_for_exact_generation() {
-  local expected="$1" deadline=$((SECONDS + 600)) activity
+  local expected="$1" deadline=$((SECONDS + 1200)) activity
   while (( SECONDS < deadline )); do
     if curl --fail --silent --max-time 5 http://127.0.0.1:51235/readyz 2>/dev/null |
       python3 -c 'import json,sys; value=json.load(sys.stdin); expected=sys.argv[1]; raise SystemExit(0 if value == {"status":"ok","generation":expected} else 1)' \

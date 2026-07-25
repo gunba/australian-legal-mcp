@@ -32,7 +32,7 @@ MCP surface remains exactly `search`, `get_chunks`, `get_asset`,
 
 ## Completed foundation
 
-- Unreleased v0.20.0 uses schema 12: payload-only `legal.db`, one deterministic
+- Unreleased v0.20.1 uses schema 12: payload-only `legal.db`, one deterministic
   source-only lexical SQLite sidecar per source, strict-only chunk/title FTS,
   winner-only payload hydration, exact filter mappings, and manifest-bound
   corruption checks. Flat-int8 semantic retrieval and exact reranking remain

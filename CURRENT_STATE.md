@@ -1,8 +1,8 @@
 # Current state
 
-Updated 2026-07-25 for the validated v0.20.0 schema-12 lexical cutover. The
+Updated 2026-07-25 for the validated v0.20.1 schema-12 lexical cutover. The
 immutable v0.19.11 schema-11 v22 runtime remains hosted until the matching
-v0.20.0 image and validated schema-12 generation are deployed as one pair.
+v0.20.1 image and validated schema-12 generation are deployed as one pair.
 
 ## Implemented product
 
@@ -197,7 +197,7 @@ evidence were retained.
 The final chunker-format-9 generation is
 `624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`:
 
-- schema 12, index `2026.07.24`, and minimum client v0.20.0;
+- schema 12, index `2026.07.24`, and minimum client v0.20.1;
 - 409,549 documents, 7,588,730 chunks/embeddings, and 20,943 definitions;
 - 15,635,169,280-byte `legal.db`, SHA-256
   `5c4984ee7651dbec6f26988982f594873691ecb574cb217f407c5de6d2a9fd9e`;
@@ -208,9 +208,12 @@ The final chunker-format-9 generation is
   cold lexical validation passed.
 
 HarbourGrid completed with zero failures. Warm p95 was 15.316 ms for hybrid
-search, 7.956 ms for keyword search, and 6.817 ms for retrieval. Production
-remains on the matching v0.19.11/schema-11 pair until the v0.20.0 release gate
-completes.
+search, 7.956 ms for keyword search, and 6.817 ms for retrieval. The v0.20.0
+production proof failed closed when the 300-second health start period expired
+during strict validation on the hosted block volume. Reviewed recovery restored
+and republished the exact v0.19.11/schema-11 pair. Version 0.20.1 gives health,
+service, authentication, deployment, and pair readiness 1,200 seconds; production
+remains on v0.19.11 until that patch passes the full release and pair gates.
 
 ## V22 released corpus
 

@@ -122,6 +122,8 @@ jobs:
           sed 's|__IMAGE_DIGEST__|ghcr.io/gunba/australian-legal-mcp@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa|' \
             infra/hosting/legal-mcp.container.template > "$rendered_quadlet"
           grep -Fq 'PublishPort=127.0.0.1:51235:51235' "$rendered_quadlet"
+          grep -Fxq 'HealthStartPeriod=1200s' "$rendered_quadlet"
+          grep -Fxq 'TimeoutStartSec=1200s' "$rendered_quadlet"
           grep -Fq 'ReadOnly=true' "$rendered_quadlet"
           mkdir "$RUNNER_TEMP/quadlet"
           cp "$rendered_quadlet" "$RUNNER_TEMP/quadlet/legal-mcp.container"

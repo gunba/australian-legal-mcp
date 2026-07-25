@@ -14,7 +14,7 @@ Arroy v20
 `a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3`
 is the sole hosted rollback generation.
 
-Unreleased version 0.20.0 accepts schema 12 only and must not replace the
+Unreleased version 0.20.1 accepts schema 12 only and must not replace the
 live binary until a fresh generation with all ten `lexical/<source>.db`
 sidecars has passed strict local and one-shot image validation.
 
@@ -71,8 +71,8 @@ Then install the v0.20 host tools from the exact immutable release bundle. Use
 does not reopen it:
 
 ```bash
-sudo /var/lib/legal-mcp-release/v0.20.0/infra/linode/install-host.sh \
-  --upgrade-host-tools --version 0.20.0 --from-public
+sudo /var/lib/legal-mcp-release/v0.20.1/infra/linode/install-host.sh \
+  --upgrade-host-tools --version 0.20.1 --from-public
 ```
 
 While the ordinary prepared-upload journal remains intact, bind that exact
@@ -83,8 +83,8 @@ sudo /usr/local/sbin/legal-mcp-update-image --pair-cutover \
   --generation SCHEMA12_GENERATION \
   --expected-current-generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
   --image ghcr.io/gunba/australian-legal-mcp@sha256:V020_DIGEST \
-  --version 0.20.0 \
-  --template /var/lib/legal-mcp-release/v0.20.0/infra/hosting/legal-mcp.container.template \
+  --version 0.20.1 \
+  --template /var/lib/legal-mcp-release/v0.20.1/infra/hosting/legal-mcp.container.template \
   < /path/to/current-probe-key
 ```
 
@@ -95,7 +95,9 @@ upload, verifies each generation in an isolated lifecycle with its matching
 digest-pinned image, and proves the target on loopback before making the pair
 decision durable. Its temporary container retains the production UID/GID,
 read-only root, `no-new-privileges`, dropped capabilities, loopback publishing,
-and read-only `nodev,nosuid,noexec` data/model mounts. It never publishes Caddy
+and read-only `nodev,nosuid,noexec` data/model mounts. Target health grace,
+service startup, and coordinator readiness each allow 1,200 seconds for strict
+validation on the hosted block volume. The coordinator never publishes Caddy
 or UFW and always finishes configured-dark.
 
 Explicitly republish only after reviewing the completed pair:

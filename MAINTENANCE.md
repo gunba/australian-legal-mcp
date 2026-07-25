@@ -25,7 +25,7 @@ advanced normally to v0.19.11. The service is public through authenticated
 Caddy routes, v22 is active, Arroy v20 is the sole hosted rollback, and all four
 live capability sets remain empty.
 
-Unreleased version 0.20.0 accepts schema 12 only. It requires ten
+Unreleased version 0.20.1 accepts schema 12 only. It requires ten
 manifest-bound lexical SQLite sidecars and a payload-only `legal.db`. Do not
 deploy it through an ordinary image-only or generation-only operation against
 the live schema-11 pair. Build and validate a fresh complete generation, then
@@ -238,8 +238,8 @@ v0.20 release bundle. A public host requires explicit authority to close
 ingress; the upgrade remains configured-dark:
 
 ```bash
-sudo /var/lib/legal-mcp-release/v0.20.0/infra/linode/install-host.sh \
-  --upgrade-host-tools --version 0.20.0 --from-public
+sudo /var/lib/legal-mcp-release/v0.20.1/infra/linode/install-host.sh \
+  --upgrade-host-tools --version 0.20.1 --from-public
 ```
 
 Run the installed privileged coordinator while the prepared upload and its
@@ -250,8 +250,8 @@ sudo /usr/local/sbin/legal-mcp-update-image --pair-cutover \
   --generation SCHEMA12_GENERATION \
   --expected-current-generation 937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939 \
   --image ghcr.io/gunba/australian-legal-mcp@sha256:V020_DIGEST \
-  --version 0.20.0 \
-  --template /var/lib/legal-mcp-release/v0.20.0/infra/hosting/legal-mcp.container.template \
+  --version 0.20.1 \
+  --template /var/lib/legal-mcp-release/v0.20.1/infra/hosting/legal-mcp.container.template \
   < /path/to/current-probe-key
 ```
 
@@ -263,7 +263,9 @@ The command never republishes Caddy, UFW, or `auth-ready`.
 The coordinator seals the upload, validates it through a read-only temporary
 lifecycle with the target image, switches the pinned image and active pointer,
 proves exact loopback readiness, authentication, mounts, UID/GID, and empty
-capability sets, and commits only after the target pair passes. It leaves the
+capability sets, and commits only after the target pair passes. Target health
+grace, service startup, and coordinator readiness each allow 1,200 seconds for
+strict validation on the hosted block volume. It leaves the
 v0.19.11 image and schema-11 generation in place as the paired rollback. Hosted
 activation does not prune generations automatically. Keep the immutable
 v0.19.11 release bundle and do not manually prune that generation.

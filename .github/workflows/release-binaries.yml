@@ -180,6 +180,8 @@ jobs:
             -e QUADLET_UNIT_DIRS=/quadlet -v "$RUNNER_TEMP/quadlet:/quadlet:ro" \
             quay.io/podman/stable@sha256:cc3563b15b511b3e84d23dc04087cf06df5dee8146c3834c652bd217d4ace1cd \
             -dryrun > "$RUNNER_TEMP/generated-quadlet"
+          grep -Fxq 'HealthStartPeriod=1200s' infra/hosting/legal-mcp.container.template
+          grep -Fxq 'TimeoutStartSec=1200s' infra/hosting/legal-mcp.container.template
           grep -Fq -- '--cpus=3.5' "$RUNNER_TEMP/generated-quadlet"
           grep -Fq 'LimitCORE=0' "$RUNNER_TEMP/generated-quadlet"
           cargo run --locked -- export-mcp-tools --output "$RUNNER_TEMP/mcp-tools.json"
