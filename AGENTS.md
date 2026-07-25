@@ -30,13 +30,15 @@ to the Akamai/Linode VPS. A one-shot copy of the exact serving image validates
 and activates it. The serving container never scrapes, embeds, builds, or
 publishes corpus/model artifacts, and the image contains no corpus. GitHub
 Releases are binary-only; GHCR images are digest-pinned and attested. Flat-int8
-v22 is active on the Linode with the exact v0.19.11 runtime image and host tools. The
-service is public only through exact authenticated Caddy routes; host port
-51235 remains loopback-only. Deployment journals are retired, and Arroy
-v20 is the sole hosted rollback generation. Current API-key IDs are `local-pi`
-and `work-laptop`; the prior `enterprise-laptop` key is revoked. Private/public
-HarbourGrid, all-seven-tool/all-ten-source,
-capability, revocation, and reboot proofs passed after cutover. Do not expose
+schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33` is
+active on the Linode with exact v0.20.1 host tools and its digest-pinned image.
+The service is public only through exact authenticated Caddy routes; host port
+51235 remains loopback-only. Deployment journals are retired, while the
+v0.19.11/schema-11 v22 pair and Arroy v20 remain installed for rollback. Current
+API-key IDs are `local-pi` and `work-laptop`; the prior `enterprise-laptop` key
+is revoked. Public HarbourGrid, all-seven-tool/all-ten-source, capability,
+revocation, and cold reboot proofs passed after cutover. Do not expose
 plaintext credentials or describe the temporary Linode hostname as permanent
 production DNS.
 
@@ -164,18 +166,15 @@ scripts/deploy-generation.sh \
   --host legal-mcp-publisher@HOST
 ```
 
-Unreleased version 0.20.1 accepts schema 12 only. Build a fresh complete
-generation before activation; the released v0.19.11 schema-11 v22 generation
-requires its matching binary. Exact document-scoped FTS narrowing preserves
-wildcard and case-insensitive scope semantics. Chunker-format-6 flat-int8 v22
-`937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939` remains
-the currently hosted released generation. Arroy v20
-`a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3` is the
-sole hosted rollback generation. Retain the local v19 parent with its matching
-v0.18.1 binary/image as the schema-10 disaster-recovery fallback; the schema-11
+Version 0.20.1 accepts schema 12 only. Chunker-format-9 flat-int8 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33` is
+active on the Linode with its matching image. Cross the schema-11 boundary only
+through the atomic pair coordinator. The v0.19.11/schema-11 v22 pair and Arroy
+v20 remain installed for rollback. Retain the local v19 parent with its matching
+v0.18.1 binary/image as the schema-10 disaster-recovery fallback; a schema-11
 binary must not attempt to roll back to schema 10.
 
-Immutable v0.19.11 release assets and OCI attestations were independently
+Immutable v0.20.1 release assets and OCI attestations were independently
 verified. Its exact host tools and digest-pinned image are live. Live bounding,
 effective, inheritable, and permitted capability sets are all empty. The prior
 `second-client` and `enterprise-laptop` keys are revoked; never restore them.

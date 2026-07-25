@@ -171,29 +171,23 @@ legal-mcp prune-generations --keep-inactive 1
 There is no runtime `update`, corpus downloader, offline bundle, corpus package,
 or GitHub corpus-release path.
 
-Unreleased software version 0.20.1 supports only schema 12. Schema-11
-generations, including the currently deployed v22 generation, require their
-matching released binary and are not accepted by this runtime. A fresh
-schema-12 generation must be built and strictly verified before this code is
-activated or deployed. Exact
-document-scoped lexical searches preserve glob, percent-wildcard,
-case-insensitive, and missing-scope semantics. The existing local v22 evidence
-generation is `937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`.
-It contains 409,528 documents, 6,986,040 chunks/embeddings, and 20,169
-definitions in schema 11. Its 19,758,231,552-byte `legal.db` has SHA-256
-`c8e77a7dbf61a8b185592c07bb47b0cc324bfc2cce2b9e2663f5c4716483b851`;
-ten source-scoped flat-int8 sidecars total 1,816,430,592 bytes. Strict CPU
-verification and the HarbourGrid retrieval/latency evaluation pass. The rebuild
-preserves typed FRL formula images through internal-link rewriting, and exact
-chunk-text hashes reuse authoritative vectors from the previous generation.
+Software version 0.20.1 supports only schema 12. Active generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`
+contains 409,549 documents, 7,588,730 chunks/embeddings, and 20,943 definitions.
+Its ten source-scoped flat-int8 ANN sidecars and ten lexical SQLite sidecars
+passed strict local, image, production, HarbourGrid, and cold reboot checks.
+Exact document-scoped lexical searches preserve glob, percent-wildcard,
+case-insensitive, and missing-scope semantics.
 
-V22 is the current hosted corpus; v20 Arroy is its sole hosted rollback. The v19
-schema-10 parent remains installed locally with its matching v0.18.1
-binary/image as a disaster-recovery fallback; the schema-11 binary deliberately
-rejects schema 10.
+Schema-11 v22 generation
+`937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`
+requires its matching v0.19.11 binary and remains installed as the paired
+rollback. Arroy v20 is also retained. The v19 schema-10 parent remains installed
+locally with its matching v0.18.1 binary/image as a disaster-recovery fallback;
+a schema-11 binary deliberately rejects schema 10.
 
-There is no schema projection or compatibility command. Build schema 12 from
-the committed source workspaces.
+There is no schema projection or compatibility command. Build future schema-12
+generations from the committed source workspaces.
 
 ## Maintainer data and builds
 
@@ -240,19 +234,18 @@ scripts/deploy-generation.sh \
   --host legal-mcp-publisher@HOST
 ```
 
-Flat-int8 v22
-`937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`
-is active on the Linode with exact v0.19.11 host tools and independently
-verified image
-`ghcr.io/gunba/australian-legal-mcp@sha256:43be03afbdd78c509053200d0f61b35a1519e9d95f303b917f8023f4ae2a7470`.
-Arroy v20 remains as the sole hosted rollback generation.
+Schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`
+is active on the Linode with exact v0.20.1 host tools and verified image
+`ghcr.io/gunba/australian-legal-mcp@sha256:54c719eb0ffd01302b2329baa30fa3a7e5dbfa07be3dc31e440d6a2e8166d4e4`.
+The v0.19.11/schema-11 v22 pair and Arroy v20 remain installed for rollback.
 
-Private and public HarbourGrid, all-seven-tool/all-ten-source retrieval, exact
-Caddy routes, live empty capability sets, API-key revocation, and reboot
-recovery passed on v22. Current client key IDs are `local-pi` and
-`work-laptop`; `enterprise-laptop` and `second-client` are revoked. The current
-Pi install passed an authenticated v22 stats call. Plaintext credentials are
-not stored in this repository or the Obsidian vault.
+Public HarbourGrid, all-seven-tool/all-ten-source retrieval, exact Caddy routes,
+live empty capability sets, API-key authentication, and cold reboot recovery
+passed. Current client key IDs are `local-pi` and `work-laptop`;
+`enterprise-laptop` and `second-client` are revoked. The current Pi install
+passed an authenticated schema-12 stats call. Plaintext credentials are not
+stored in this repository or the Obsidian vault.
 
 The maintainer pipeline requires the pinned model in
 `data/models/mdbr-leaf-ir-standard`, CUDA/TensorRT ONNX Runtime, Google

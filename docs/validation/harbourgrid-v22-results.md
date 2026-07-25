@@ -4,7 +4,7 @@
 - **Build validation software:** `legal-mcp 0.19.7`
 - **Hosted serving software:** `legal-mcp 0.19.11`
 - **Generation:** `937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`
-- **Status:** active locally and on the authenticated Linode service; Arroy v20 is the sole hosted rollback.
+- **Status:** retained schema-11 rollback evidence; replaced in production by the verified schema-12 generation on 25 July 2026.
 
 ## Corpus build and identity
 

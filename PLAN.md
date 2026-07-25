@@ -104,11 +104,13 @@ Microsoft v2.4 schema validation; bridged non-root/read-only container probes; z
 HIGH/CRITICAL image findings; Caddy validation; strict disk/mount guards;
 packaged ONNX loading; and a clean offline Linode provider plan. The live
 instance/volume boundary now also proves Ubuntu 24.04, XFS/reflink volume
-adoption and restricted SSH. Exact v0.19.11 host tools and runtime image serve v22;
-Arroy v20 is the sole hosted rollback and every deployment journal is retired.
-Exact routes, private/public HarbourGrid, all seven tools, all ten
-sources, live empty capability sets, API-key revocation, and reboot recovery
-passed after cutover.
+adoption and restricted SSH. Exact v0.20.1 host tools and runtime image serve
+schema-12 generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`;
+the v0.19.11/schema-11 pair and Arroy v20 remain installed for rollback, and
+every deployment journal is retired. Exact routes, public HarbourGrid, all
+seven tools, all ten sources, live empty capability sets, API-key
+revocation, and cold reboot recovery passed after cutover.
 
 ## Phase 2 — disposable Linode infrastructure
 
