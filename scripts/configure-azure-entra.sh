@@ -202,7 +202,7 @@ sudo chmod 0644 /etc/systemd/system/legal-mcp.service.d/10-require-http-auth.con
 sudo systemctl daemon-reload
 sudo systemctl restart legal-mcp.service
 ready=false
-for _ in $(seq 1 300); do
+for _ in $(seq 1 1200); do
   body="$(curl --fail --silent --show-error --connect-timeout 1 --max-time 3 \
     http://127.0.0.1:51235/readyz 2>/dev/null || true)"
   if [[ -n "$body" ]] && jq -e '.status == "ok" and (.generation | type == "string")' \

@@ -85,7 +85,7 @@ scripts/deploy-generation.sh \
   --host legal-mcp-publisher@HOST
 ```
 
-Unreleased version 0.20.0 accepts schema 12 only and needs a fresh generation
+Unreleased version 0.20.1 accepts schema 12 only and needs a fresh generation
 before activation. Exact document-scoped FTS narrowing preserves wildcard and
 case-insensitive scope semantics. The released v0.19.11 schema-11
 chunker-format-6 flat-int8 v22 generation

@@ -171,7 +171,7 @@ legal-mcp prune-generations --keep-inactive 1
 There is no runtime `update`, corpus downloader, offline bundle, corpus package,
 or GitHub corpus-release path.
 
-Unreleased software version 0.20.0 supports only schema 12. Schema-11
+Unreleased software version 0.20.1 supports only schema 12. Schema-11
 generations, including the currently deployed v22 generation, require their
 matching released binary and are not accepted by this runtime. A fresh
 schema-12 generation must be built and strictly verified before this code is

@@ -698,7 +698,7 @@ probe_exact_generation() {
 }
 
 wait_for_exact_generation() {
-  local expected="$1" deadline=$((SECONDS + 600)) activity
+  local expected="$1" deadline=$((SECONDS + 1200)) activity
   while (( SECONDS < deadline )); do
     probe_exact_generation "$expected" && return 0
     activity="$(read_systemctl_activity "$SERVICE")" || return 1
