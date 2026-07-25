@@ -10,13 +10,24 @@
     "stats",
     "fetch"
   ],
-  "maximum_stats_bytes": 200000,
+  "maximum_stats_bytes": 8000,
   "latency_slo_ms": {
+    "broad_first_max": 2000,
     "keyword_warm_p95": 1000,
     "hybrid_warm_p95": 2000,
     "retrieval_p95": 1000,
     "ready_during_load": 1000
   },
+  "broad_source_probes": [
+    {
+      "source": "federal-court",
+      "query": "income tax appeal deductions assessable income"
+    },
+    {
+      "source": "high-court",
+      "query": "constitutional judicial power Commonwealth"
+    }
+  ],
   "search_cases": [
     {
       "id": "rd-core-activities",

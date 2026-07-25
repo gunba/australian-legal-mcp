@@ -13,7 +13,7 @@ export PATH=/usr/sbin:/usr/bin:/sbin:/bin
   exit 2
 }
 
-version=0.20.1
+version=0.20.2
 revision=1111111111111111111111111111111111111111
 old_version=0.19.11
 old_revision=893b06c20e5fc2f33ca7633e636023ccb5762745

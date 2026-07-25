@@ -56,14 +56,14 @@ later move to Azure. Local development may run `legal-mcp mcp`. See
 ## Exactly seven MCP tools
 
 1. `search` — source-scoped keyword, vector, or hybrid search.
-2. `get_chunks` — read typed chunk references and bounded continuations.
+2. `get_chunks` — read typed chunk references as grouped, bounded pages.
 3. `get_asset` — resolve retained source-qualified image assets.
-4. `get_doc_anchors` — return in-document anchors, history/related links, and
-   reverse citations.
+4. `get_doc_anchors` — page through in-document anchors, history/related links,
+   and reverse citations.
 5. `get_definition` — find statutory definitions, with a labelled ordinary
    meaning fallback.
-6. `stats` — report generation, source, count, type, and search-policy status.
-7. `fetch` — retrieve a live official document from a canonical legal URI.
+6. `stats` — return compact generation, count, type, and search-policy status.
+7. `fetch` — page through a live official document from a canonical legal URI.
 
 Responses preserve typed `DocumentId`, `ChunkRef`, and `AssetRef` identities.
 Internal links remain deterministic references. `fetch` accepts only:
@@ -78,6 +78,22 @@ escapes, for example:
 ```text
 legal://ato/PAC%2F1?pit=20200101000000&view=HISTFT
 ```
+
+Context-safe defaults and hard limits prevent one tool call from consuming a
+model's context window:
+
+- search starts at `k=8` and rejects `k>20`;
+- `get_chunks` accepts at most 20 references, returns at most 20,000 characters
+  by default, and rejects more than 50,000 characters;
+- `get_asset` rejects assets larger than 5 MiB;
+- `get_doc_anchors` returns at most 50 items by default and rejects more than
+  100; and
+- `fetch` returns at most 20,000 characters by default and rejects more than
+  50,000 characters.
+
+When `meta.next_cursor` is present, call the same tool with the same arguments
+and that cursor. Start with default limits rather than requesting the maximum.
+Set `include_snippet=false` when search will be followed by `get_chunks`.
 
 ## Client installation
 
@@ -120,7 +136,9 @@ Local stdio requires the complete local runtime generation selected by
 
 `mode=hybrid` combines BM25 and vector retrieval; `mode=keyword` uses BM25;
 `mode=vector` uses the semantic index. Semantic modes fail clearly when model or
-ANN validation fails.
+ANN validation fails. Strict hosted startup materialises each source's immutable
+default eligibility bitmap and faults validated ANN pages before readiness, so
+the first broad source scan does not inherit cold database work.
 
 The ATO policy is current-guidance-first:
 
@@ -171,7 +189,7 @@ legal-mcp prune-generations --keep-inactive 1
 There is no runtime `update`, corpus downloader, offline bundle, corpus package,
 or GitHub corpus-release path.
 
-Software version 0.20.1 supports only schema 12. Active generation
+Software version 0.20.2 supports only schema 12. Active generation
 `624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`
 contains 409,549 documents, 7,588,730 chunks/embeddings, and 20,943 definitions.
 Its ten source-scoped flat-int8 ANN sidecars and ten lexical SQLite sidecars

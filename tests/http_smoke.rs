@@ -362,6 +362,33 @@ fn initialize_and_tools_list_over_http() -> Result<()> {
         schema("get_chunks")["properties"]["chunks"]["items"]["type"],
         "object"
     );
+    assert_eq!(schema("get_chunks")["properties"]["chunks"]["maxItems"], 20);
+    assert_eq!(
+        schema("get_chunks")["properties"]["max_chars"]["maximum"],
+        50_000
+    );
+    assert_eq!(schema("search")["properties"]["k"]["maximum"], 20);
+    assert_eq!(schema("search")["properties"]["k"]["default"], 8);
+    assert_eq!(
+        schema("get_chunks")["properties"]["max_chars"]["default"],
+        20_000
+    );
+    assert_eq!(
+        schema("get_doc_anchors")["properties"]["max_items"]["maximum"],
+        100
+    );
+    assert_eq!(
+        schema("get_doc_anchors")["properties"]["max_items"]["default"],
+        50
+    );
+    assert_eq!(
+        schema("fetch")["properties"]["max_chars"]["maximum"],
+        50_000
+    );
+    assert_eq!(
+        schema("fetch")["properties"]["max_chars"]["default"],
+        20_000
+    );
     assert_eq!(schema("get_asset")["properties"]["asset"]["type"], "object");
     assert_eq!(
         schema("get_asset")["properties"]["asset"]["additionalProperties"],

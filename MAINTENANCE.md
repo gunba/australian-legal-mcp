@@ -25,10 +25,12 @@ schema-12 generation
 Schema-11 v22 and Arroy v20 remain installed for rollback, and all four live
 capability sets are empty.
 
-Version 0.20.1 accepts schema 12 only. It requires ten manifest-bound lexical
-SQLite sidecars and a payload-only `legal.db`. Crossing the schema-11 boundary
-requires the explicit pair transition below; an ordinary image-only or
-generation-only operation is invalid.
+Version 0.20.2 accepts the same schema-12 generation and requires no corpus
+rebuild. It bounds and paginates model-facing responses, caches compact stats,
+and removes redundant response fields. Deploy it only as a verified same-schema
+host-tool/image update after its immutable release passes. Crossing the
+schema-11 boundary still requires the explicit pair transition below; an
+ordinary image-only or generation-only operation is invalid.
 
 ## Canonical local data
 
