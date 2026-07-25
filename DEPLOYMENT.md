@@ -14,7 +14,9 @@ journals are retired. Schema-11 v22
 `937683b86190ea9bc51f1607c8d517d4848a6f4db413fcc41d8116995e61d939`
 and Arroy v20
 `a6e7da47edf2c332dbe616b2014a8b63dbdd9e793065c85da959cf56a2791aa3`
-remain installed for rollback.
+remain installed for rollback. Unreleased v0.20.2 reuses the active schema-12
+generation and changes only bounded model-facing response behavior; production
+remains on v0.20.1 until its release and same-schema update pass.
 
 Private/public HarbourGrid, exact public routes,
 all-seven-tool/all-ten-source retrieval, live empty capability sets, reboot

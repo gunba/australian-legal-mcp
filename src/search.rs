@@ -303,8 +303,6 @@ pub(crate) struct Hit {
     pub(crate) canonical_url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) chunk: Option<ChunkRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub(crate) next_call: Option<String>,
     /// W2.2 currency markers — only serialised when set so JSON output for
     /// in-force docs stays clean.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -753,19 +751,14 @@ fn search_inner(
             })
             .collect::<Result<Vec<_>>>()
     })?;
-    // JSON metadata preserves query/filter state in next_call when k can grow.
-    let next_call = if candidate_count > records.len() && k < MAX_K {
-        Some(search_next_call(query, std::cmp::min(k * 2, MAX_K), &opts)?)
-    } else {
-        None
-    };
-
     let mut meta = serde_json::Map::new();
-    meta.insert("resolved_source".to_string(), json!(resolved_source));
     if candidate_count > records.len() {
         meta.insert("truncated".to_string(), json!(true));
-        if let Some(nc) = next_call {
-            meta.insert("next_call".to_string(), json!(nc));
+        if k < MAX_K {
+            meta.insert(
+                "suggested_k".to_string(),
+                json!(std::cmp::min(k * 2, MAX_K)),
+            );
         }
     }
 
@@ -795,11 +788,13 @@ fn search_inner(
 
     let mut response = serde_json::Map::new();
     response.insert("hits".to_string(), json!(records));
-    response.insert("title_hits".to_string(), json!(title_hits));
+    if !title_hits.is_empty() {
+        response.insert("title_hits".to_string(), json!(title_hits));
+    }
     if !meta.is_empty() {
         response.insert("meta".to_string(), JsonValue::Object(meta));
     }
-    Ok(serde_json::to_string_pretty(&JsonValue::Object(response))?)
+    Ok(serde_json::to_string(&JsonValue::Object(response))?)
 }
 
 pub(crate) fn search_cli(query: &str, opts: SearchOptions<'_>) -> Result<(String, ServerState)> {
@@ -860,59 +855,6 @@ pub(crate) fn load_candidate_meta(
         bail!("search candidate is absent from its source lexical sidecar");
     }
     Ok(out)
-}
-
-pub(crate) fn search_next_call(query: &str, k: usize, opts: &SearchOptions<'_>) -> Result<String> {
-    let mut args = vec![
-        format!("query={}", mcp_string(query)),
-        format!("source={}", mcp_string(opts.source.as_str())),
-        format!("k={k}"),
-        format!("mode=\"{}\"", opts.mode.as_str()),
-    ];
-    if let Some(types) = opts.types {
-        let rendered = types
-            .iter()
-            .map(|value| mcp_string(value))
-            .collect::<Vec<_>>()
-            .join(", ");
-        args.push(format!("types=[{rendered}]"));
-    }
-    if let Some(date_from) = opts.date_from {
-        args.push(format!("date_from={}", mcp_string(date_from)));
-    }
-    if let Some(date_to) = opts.date_to {
-        args.push(format!("date_to={}", mcp_string(date_to)));
-    }
-    if let Some(doc_scope) = opts.doc_scope {
-        args.push(format!("doc_scope={}", mcp_string(doc_scope)));
-    }
-    if !matches!(opts.sort_by, SortBy::Relevance) {
-        args.push(format!("sort_by=\"{}\"", opts.sort_by.as_str()));
-    }
-    if opts.include_old {
-        args.push("include_old=true".to_string());
-    }
-    if !opts.current_only {
-        args.push("current_only=false".to_string());
-    }
-    if !opts.include_snippet {
-        args.push("include_snippet=false".to_string());
-    }
-    // Seed-driven searches: preserve the seed so paging re-runs the same
-    // semantic query rather than falling back to a plain `query` search.
-    if let Some(similar_to_chunk) = opts.similar_to_chunk.as_ref() {
-        args.push(format!(
-            "similar_to_chunk={}",
-            serde_json::to_string(similar_to_chunk)?
-        ));
-    } else if let Some(seed) = opts.seed_text {
-        args.push(format!("seed_text={}", mcp_string(seed)));
-    }
-    Ok(format!("search({})", args.join(", ")))
-}
-
-pub(crate) fn mcp_string(value: &str) -> String {
-    serde_json::to_string(value).unwrap_or_else(|_| "\"\"".to_string())
 }
 
 /// Load a chunk's stored int8 embedding from `chunk_embeddings`. Used by
@@ -1031,6 +973,43 @@ pub(crate) fn ensure_vector_search_ready(
         sidecar,
         generation: install.generation,
     })
+}
+
+pub(crate) fn prewarm_default_vector_search() -> Result<(u64, u64)> {
+    let conn = open_read()?;
+    let mut source_sidecars = Vec::new();
+    let mut eligible_rows = 0u64;
+    for descriptor in source_registry().descriptors() {
+        let source_ann = ensure_vector_search_ready(&conn, &descriptor.id)?;
+        let filter = build_doc_filter(
+            "d",
+            DocumentFilterSpec {
+                source_id: &descriptor.id,
+                types: None,
+                date_from: None,
+                date_to: None,
+                doc_scope: None,
+                include_old: false,
+                current_only: true,
+            },
+        );
+        let eligible = eligible_ann_items(&conn, &descriptor.id, &source_ann, &filter)?;
+        eligible_rows = eligible_rows
+            .checked_add(eligible.len())
+            .ok_or_else(|| anyhow!("ANN prewarm eligible-row count overflow"))?;
+        source_sidecars.push(source_ann.sidecar);
+    }
+
+    // Eligibility materialization reads the much larger legal.db. Touch every
+    // ANN mapping afterwards so database I/O cannot evict vector pages before
+    // the first user search.
+    let mut bytes = 0u64;
+    for sidecar in source_sidecars {
+        bytes = bytes
+            .checked_add(u64::try_from(sidecar.prewarm())?)
+            .ok_or_else(|| anyhow!("ANN prewarm byte count overflow"))?;
+    }
+    Ok((bytes, eligible_rows))
 }
 
 fn check_vector_search_ready(
@@ -1586,7 +1565,6 @@ fn load_hits(
                 anyhow!("stored chunk_id {chunk_id} cannot be represented publicly")
             })?,
         )?;
-        let next_call = format!("get_chunks(chunks=[{}])", serde_json::to_string(&chunk)?);
         hits.insert(
             chunk_id,
             Hit {
@@ -1598,7 +1576,6 @@ fn load_hits(
                 snippet,
                 canonical_url,
                 chunk: Some(chunk),
-                next_call: Some(next_call),
                 withdrawn_date,
                 superseded_by: superseded_by.map(|native_id| DocumentId {
                     source: source_id.clone(),
@@ -1914,7 +1891,6 @@ fn query_direct_document_hit(
             anchor: None,
             snippet: Some(title),
             chunk: None,
-            next_call: None,
             withdrawn_date: row.get("withdrawn_date")?,
             superseded_by: row
                 .get::<_, Option<String>>("superseded_by")?
@@ -1998,7 +1974,6 @@ fn load_title_hits(
             anchor: None,
             snippet: Some(title),
             chunk: None,
-            next_call: None,
             withdrawn_date: row.get("withdrawn_date")?,
             superseded_by: row
                 .get::<_, Option<String>>("superseded_by")?
@@ -2919,28 +2894,5 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &repeated));
         assert_eq!(repeated.len(), 1);
         Ok(())
-    }
-
-    #[test]
-    fn search_continuation_preserves_metadata_only_hydration() {
-        let opts = SearchOptions {
-            source: source(),
-            k: 5,
-            types: None,
-            date_from: None,
-            date_to: None,
-            doc_scope: None,
-            mode: SearchMode::Keyword,
-            sort_by: SortBy::Relevance,
-            include_old: false,
-            current_only: true,
-            max_per_doc: 1,
-            include_snippet: false,
-            similar_to_chunk: None,
-            seed_text: None,
-        };
-        let next = search_next_call("tax", 10, &opts).expect("valid continuation");
-        assert!(next.contains("source=\"ato\""));
-        assert!(next.contains("include_snippet=false"));
     }
 }

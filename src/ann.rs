@@ -855,6 +855,20 @@ impl FlatAnn {
         self.count
     }
 
+    /// Fault every mapped sidecar page into the operating-system page cache.
+    /// Call this only after strict immutable-file validation. Four KiB is no
+    /// larger than the supported hosts' memory page size, so every page is
+    /// touched even when the host uses larger pages.
+    pub(crate) fn prewarm(&self) -> usize {
+        const TOUCH_STRIDE: usize = 4 * 1024;
+        let mut observed = 0u8;
+        for offset in (0..self.map.len()).step_by(TOUCH_STRIDE) {
+            observed ^= self.map[offset];
+        }
+        std::hint::black_box(observed);
+        self.map.len()
+    }
+
     fn chunk_id(&self, row: usize) -> u32 {
         let offset = self.ids.start + row * usize::try_from(ID_BYTES).expect("ID width");
         u32::from_le_bytes(
@@ -1591,6 +1605,7 @@ mod tests {
 
         let sidecar = open_verified_sidecar(&first_path, &primary, &first_info)?;
         assert_eq!(sidecar._backing_file.metadata()?.len(), first_info.size);
+        assert_eq!(sidecar.prewarm(), usize::try_from(first_info.size)?);
         let secondary_sidecar =
             open_verified_sidecar(&secondary_path, &secondary, &secondary_info)?;
         let eligible = RoaringBitmap::from_iter([3, 9, 17, 101, 509]);

@@ -1,4 +1,5 @@
 import importlib.util
+import json
 import pathlib
 import unittest
 import urllib.error
@@ -81,6 +82,14 @@ class HarbourGridReadySurfaceTests(unittest.TestCase):
         self.assertFalse(MODULE.valid_image_content({"content": [{"type": "image", "mimeType": "text/plain", "data": "eA=="}]}))
         self.assertFalse(MODULE.valid_image_content({"content": [{"type": "image", "mimeType": "image/png", "data": ""}]}))
         self.assertFalse(MODULE.valid_image_content({"content": [{"type": "image", "mimeType": "image/png", "data": "***"}]}))
+
+    def test_manifest_gates_first_broad_federal_and_high_court_searches(self):
+        manifest = json.loads((SCRIPT.parents[1] / "tests/evals/harbourgrid.json").read_text())
+        self.assertEqual(
+            [probe["source"] for probe in manifest["broad_source_probes"]],
+            ["federal-court", "high-court"],
+        )
+        self.assertLessEqual(manifest["latency_slo_ms"]["broad_first_max"], 2_000)
 
 
 if __name__ == "__main__":

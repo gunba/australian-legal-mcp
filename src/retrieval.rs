@@ -23,6 +23,7 @@ use rusqlite::types::Value;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::{Cursor, Read};
@@ -32,7 +33,8 @@ use std::time::Duration;
 use url::Url;
 use zip::ZipArchive;
 
-pub(crate) const CITED_BY_LIMIT: usize = 100;
+const DEFAULT_ANCHOR_MAX_ITEMS: usize = 50;
+const HARD_ANCHOR_MAX_ITEMS: usize = 100;
 
 /// Per-source native document-id caches used while annotating canonical
 /// source-qualified document markers. A cache fill always has a validated
@@ -231,15 +233,164 @@ pub(crate) fn annotate_doc_refs_with(
     Ok(annotated)
 }
 
+const DEFAULT_FETCH_MAX_CHARS: usize = 20_000;
+const HARD_FETCH_MAX_CHARS: usize = 50_000;
+pub(crate) const MAX_PUBLIC_ASSET_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct FetchCursor {
+    request_sha256: String,
+    content_sha256: String,
+    item: usize,
+    text_offset: usize,
+}
+
+#[derive(Serialize)]
+struct FetchRequestBinding<'a> {
+    uri: &'a str,
+    max_chars: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FetchedSourceChunk {
+    ord: i64,
+    anchor: Option<String>,
+    text: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct FetchedChunkPage {
+    ord: i64,
+    anchor: Option<String>,
+    text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_start: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    text_complete: Option<bool>,
+}
+
+fn encode_fetch_cursor(cursor: &FetchCursor) -> Result<String> {
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor)?))
+}
+
+fn decode_fetch_cursor(value: &str) -> Result<FetchCursor> {
+    if value.len() > 768 {
+        bail!("fetch cursor is too large");
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .context("invalid fetch cursor encoding")?;
+    let cursor: FetchCursor =
+        serde_json::from_slice(&bytes).context("invalid fetch cursor payload")?;
+    for (name, digest) in [
+        ("request", &cursor.request_sha256),
+        ("content", &cursor.content_sha256),
+    ] {
+        if digest.len() != 64
+            || !digest
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+        {
+            bail!("invalid fetch cursor {name} binding");
+        }
+    }
+    Ok(cursor)
+}
+
+fn paginate_fetched_chunks(
+    chunks: &[FetchedSourceChunk],
+    max_chars: usize,
+    request_sha256: &str,
+    content_sha256: &str,
+    cursor: Option<FetchCursor>,
+) -> Result<(Vec<FetchedChunkPage>, Option<FetchCursor>)> {
+    if chunks.is_empty() {
+        bail!("fetched official content contains no chunks");
+    }
+    if cursor.as_ref().is_some_and(|cursor| {
+        cursor.request_sha256 != request_sha256 || cursor.content_sha256 != content_sha256
+    }) {
+        bail!("fetch cursor does not match the current request and official content");
+    }
+    let cursor = cursor.unwrap_or(FetchCursor {
+        request_sha256: request_sha256.to_string(),
+        content_sha256: content_sha256.to_string(),
+        item: 0,
+        text_offset: 0,
+    });
+    if cursor.item >= chunks.len() {
+        bail!("fetch cursor is beyond the fetched document");
+    }
+    let mut page = Vec::new();
+    let mut returned_chars = 0usize;
+    let mut next = None;
+    for (index, chunk) in chunks.iter().enumerate().skip(cursor.item) {
+        let start = if index == cursor.item {
+            cursor.text_offset
+        } else {
+            0
+        };
+        let total_chars = chunk.text.chars().count();
+        if start >= total_chars {
+            bail!("fetch cursor text offset is beyond its chunk");
+        }
+        let available = total_chars - start;
+        let take = available.min(max_chars - returned_chars);
+        let complete = take == available;
+        page.push(FetchedChunkPage {
+            ord: chunk.ord,
+            anchor: chunk.anchor.clone(),
+            text: chunk.text.chars().skip(start).take(take).collect(),
+            text_start: (start != 0 || !complete).then_some(start),
+            text_complete: (start != 0 || !complete).then_some(complete),
+        });
+        returned_chars += take;
+        if !complete {
+            next = Some(FetchCursor {
+                request_sha256: request_sha256.to_string(),
+                content_sha256: content_sha256.to_string(),
+                item: index,
+                text_offset: start + take,
+            });
+            break;
+        }
+        if returned_chars == max_chars && index + 1 < chunks.len() {
+            next = Some(FetchCursor {
+                request_sha256: request_sha256.to_string(),
+                content_sha256: content_sha256.to_string(),
+                item: index + 1,
+                text_offset: 0,
+            });
+            break;
+        }
+    }
+    Ok((page, next))
+}
+
 /// Public entry point for the `fetch` MCP tool. Parses the URI scheme and
-/// dispatches to the per-source live-fetch implementation. Returns a JSON
-/// string with the shape `{uri, canonical_url, title, source, chunks}`.
-pub(crate) fn fetch(uri_string: &str) -> Result<String> {
+/// dispatches to the per-source live-fetch implementation. Responses are
+/// character-bounded and carry an opaque cursor bound to the canonical URI and
+/// fetched content, so a changed official document cannot be mixed across pages.
+pub(crate) fn fetch(
+    uri_string: &str,
+    max_chars: Option<usize>,
+    cursor: Option<&str>,
+) -> Result<String> {
+    let max_chars = max_chars.unwrap_or(DEFAULT_FETCH_MAX_CHARS);
+    if max_chars == 0 || max_chars > HARD_FETCH_MAX_CHARS {
+        bail!("max_chars must be between 1 and {HARD_FETCH_MAX_CHARS}");
+    }
     let uri = parse_doc_uri(uri_string)?;
     let (document, pit, view) = uri.into_parts();
     validate_source(&document.source)?;
     match document.source.as_str() {
-        "ato" => fetch_ato_doc(&document.native_id, pit.as_deref(), view.as_deref()),
+        "ato" => fetch_ato_doc(
+            &document.native_id,
+            pit.as_deref(),
+            view.as_deref(),
+            max_chars,
+            cursor,
+        ),
         source => bail!("live fetch is not available for legal source `{source}`"),
     }
 }
@@ -272,14 +423,35 @@ pub(crate) fn ato_document_url(
     Ok(url)
 }
 
-/// Live-fetch an ATO document outside the local corpus. Returns the same
-/// `{uri, canonical_url, title, source, chunks}` shape as other retrieval
-/// responses.
-pub(crate) fn fetch_ato_doc(doc_id: &str, pit: Option<&str>, view: Option<&str>) -> Result<String> {
+/// Live-fetch one bounded page of an ATO document outside the local corpus.
+pub(crate) fn fetch_ato_doc(
+    doc_id: &str,
+    pit: Option<&str>,
+    view: Option<&str>,
+    max_chars: usize,
+    cursor: Option<&str>,
+) -> Result<String> {
     let source = SourceId::new("ato")?;
     validate_source(&source)?;
     let document = DocumentId::new(source, doc_id)?;
     let url = ato_document_url(&document, pit, view)?;
+    let canonical_uri = DocUri::new(
+        document.clone(),
+        pit.map(str::to_string),
+        view.map(str::to_string),
+    )?
+    .to_uri_string();
+    let expected_request_sha256 = request_sha256(&FetchRequestBinding {
+        uri: &canonical_uri,
+        max_chars,
+    })?;
+    let cursor = cursor.map(decode_fetch_cursor).transpose()?;
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.request_sha256 != expected_request_sha256)
+    {
+        bail!("fetch cursor does not match uri or max_chars");
+    }
 
     let client = reqwest::blocking::Client::builder()
         .user_agent(ATO_USER_AGENT)
@@ -326,33 +498,52 @@ pub(crate) fn fetch_ato_doc(doc_id: &str, pit: Option<&str>, view: Option<&str>)
     // Run the cleaned HTML through the same deterministic block-aware
     // chunker the build pipeline uses, so an external doc reads like a
     // corpus doc: a list of {ord, anchor, text} chunks. Stateless — the
-    // chunks aren't persisted and carry no chunk_id; all of them come
-    // back inline in this one response.
+    // chunks aren't persisted and carry no chunk_id.
     let chunks = chunk_html(&cleaned.html, cleaned.title.as_deref(), EMBED_MAX_TOKENS)?;
-    let chunk_json: Vec<JsonValue> = chunks
+    let chunks = chunks
         .iter()
-        .map(|c| -> Result<JsonValue> {
-            Ok(json!({
-                "ord": c.ord,
-                "anchor": c.anchor,
-                "text": annotate_doc_refs(&c.text, &document)?,
-            }))
+        .map(|chunk| -> Result<FetchedSourceChunk> {
+            Ok(FetchedSourceChunk {
+                ord: chunk.ord,
+                anchor: chunk.anchor.clone(),
+                text: annotate_doc_refs(&chunk.text, &document)?,
+            })
         })
         .collect::<Result<Vec<_>>>()?;
-    let canonical_uri = DocUri::new(
-        document.clone(),
-        pit.map(str::to_string),
-        view.map(str::to_string),
-    )?
-    .to_uri_string();
-    Ok(serde_json::to_string_pretty(&json!({
-        "uri": canonical_uri,
-        "canonical_url": url.as_str(),
-        "document": document,
-        "title": cleaned.title,
-        "source": document.source,
-        "chunks": chunk_json,
-    }))?)
+    if chunks.is_empty() {
+        bail!("ATO response produced no chunks for {url}");
+    }
+    let content_sha256 = request_sha256(&json!({
+        "uri": &canonical_uri,
+        "title": &cleaned.title,
+        "chunks": &chunks,
+    }))?;
+    let (page, next) = paginate_fetched_chunks(
+        &chunks,
+        max_chars,
+        &expected_request_sha256,
+        &content_sha256,
+        cursor,
+    )?;
+    let mut response = serde_json::Map::new();
+    response.insert("uri".to_string(), JsonValue::String(canonical_uri));
+    response.insert(
+        "canonical_url".to_string(),
+        JsonValue::String(url.to_string()),
+    );
+    response.insert("document".to_string(), serde_json::to_value(document)?);
+    response.insert("title".to_string(), serde_json::to_value(cleaned.title)?);
+    response.insert("chunks".to_string(), serde_json::to_value(page)?);
+    if let Some(next) = next {
+        response.insert(
+            "meta".to_string(),
+            json!({
+                "truncated": true,
+                "next_cursor": encode_fetch_cursor(&next)?,
+            }),
+        );
+    }
+    Ok(serde_json::to_string(&JsonValue::Object(response))?)
 }
 
 pub(crate) struct GetDefinitionOptions {
@@ -792,7 +983,7 @@ pub(crate) fn format_definition_response(
     definition_index_available: bool,
 ) -> Result<String> {
     let statutory_found = !hits.is_empty();
-    Ok(serde_json::to_string_pretty(&json!({
+    Ok(serde_json::to_string(&json!({
         "term": term,
         "statutory_definition_found": statutory_found,
         "definitions": hits,
@@ -804,9 +995,10 @@ pub(crate) fn format_definition_response(
     }))?)
 }
 
-const MAX_GET_CHUNKS_IDS: usize = 100;
-const DEFAULT_GET_CHUNKS_MAX_CHARS: usize = 50_000;
-const HARD_GET_CHUNKS_MAX_CHARS: usize = 200_000;
+const MAX_GET_CHUNKS_IDS: usize = 20;
+const MAX_GET_CHUNKS_NEIGHBOURS: usize = 10;
+const DEFAULT_GET_CHUNKS_MAX_CHARS: usize = 20_000;
+const HARD_GET_CHUNKS_MAX_CHARS: usize = 50_000;
 
 pub(crate) struct GetChunksOptions {
     pub(crate) before: usize,
@@ -818,18 +1010,23 @@ pub(crate) struct GetChunksOptions {
 pub(crate) struct HydratedChunk {
     pub(crate) chunk: ChunkRef,
     pub(crate) requested: bool,
-    pub(crate) document: DocumentId,
-    #[serde(rename = "type")]
-    pub(crate) doc_type: String,
-    pub(crate) title: String,
-    pub(crate) date: Option<String>,
     pub(crate) anchor: Option<String>,
-    pub(crate) canonical_url: String,
     pub(crate) text: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) text_start: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) text_complete: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct HydratedDocument {
+    pub(crate) document: DocumentId,
+    #[serde(rename = "type")]
+    pub(crate) doc_type: String,
+    pub(crate) title: String,
+    pub(crate) date: Option<String>,
+    pub(crate) canonical_url: String,
+    pub(crate) chunks: Vec<HydratedChunk>,
 }
 
 #[derive(Debug, Clone)]
@@ -868,12 +1065,21 @@ struct StoredChunk {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 struct GetChunksCursor {
-    chunks: Vec<ChunkRef>,
+    request_sha256: String,
+    item: usize,
+    text_offset: usize,
+}
+
+#[derive(Serialize)]
+struct GetChunksRequestBinding<'a> {
+    chunks: &'a [ChunkRef],
     before: usize,
     after: usize,
     max_chars: usize,
-    item: usize,
-    text_offset: usize,
+}
+
+fn request_sha256(value: &impl Serialize) -> Result<String> {
+    Ok(format!("{:x}", Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 fn encode_get_chunks_cursor(cursor: &GetChunksCursor) -> Result<String> {
@@ -881,10 +1087,23 @@ fn encode_get_chunks_cursor(cursor: &GetChunksCursor) -> Result<String> {
 }
 
 fn decode_get_chunks_cursor(value: &str) -> Result<GetChunksCursor> {
+    if value.len() > 512 {
+        bail!("get_chunks cursor is too large");
+    }
     let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(value)
         .context("invalid get_chunks cursor encoding")?;
-    serde_json::from_slice(&bytes).context("invalid get_chunks cursor payload")
+    let cursor: GetChunksCursor =
+        serde_json::from_slice(&bytes).context("invalid get_chunks cursor payload")?;
+    if cursor.request_sha256.len() != 64
+        || !cursor
+            .request_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        bail!("invalid get_chunks cursor request binding");
+    }
+    Ok(cursor)
 }
 
 pub(crate) fn get_chunks(
@@ -907,6 +1126,9 @@ fn get_chunks_from_cursor(
     if chunks.len() > MAX_GET_CHUNKS_IDS {
         bail!("chunks accepts at most {MAX_GET_CHUNKS_IDS} references per request");
     }
+    if opts.before > MAX_GET_CHUNKS_NEIGHBOURS || opts.after > MAX_GET_CHUNKS_NEIGHBOURS {
+        bail!("before and after must not exceed {MAX_GET_CHUNKS_NEIGHBOURS}");
+    }
     let max_chars = opts.max_chars.unwrap_or(DEFAULT_GET_CHUNKS_MAX_CHARS);
     if max_chars == 0 || max_chars > HARD_GET_CHUNKS_MAX_CHARS {
         bail!("max_chars must be between 1 and {HARD_GET_CHUNKS_MAX_CHARS}");
@@ -921,20 +1143,19 @@ fn get_chunks_from_cursor(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let expected_cursor = GetChunksCursor {
-        chunks: chunks.to_vec(),
+    let request_sha256 = request_sha256(&GetChunksRequestBinding {
+        chunks,
         before: opts.before,
         after: opts.after,
         max_chars,
+    })?;
+    let expected_cursor = GetChunksCursor {
+        request_sha256,
         item: 0,
         text_offset: 0,
     };
     let cursor = cursor.unwrap_or_else(|| expected_cursor.clone());
-    if cursor.chunks != expected_cursor.chunks
-        || cursor.before != expected_cursor.before
-        || cursor.after != expected_cursor.after
-        || cursor.max_chars != expected_cursor.max_chars
-    {
+    if cursor.request_sha256 != expected_cursor.request_sha256 {
         bail!("get_chunks cursor does not match chunks or retrieval options");
     }
     let conn = open_read()?;
@@ -1010,7 +1231,8 @@ fn get_chunks_from_cursor(
     if cursor.item > stored_len || (cursor.item == stored_len && cursor.text_offset != 0) {
         bail!("get_chunks cursor is beyond the hydrated result set");
     }
-    let mut out = Vec::new();
+    let mut documents = Vec::<HydratedDocument>::new();
+    let mut document_indexes = HashMap::<DocumentId, usize>::new();
     let mut returned_chars = 0usize;
     let mut next = None;
     for (index, chunk) in stored.into_iter().enumerate().skip(cursor.item) {
@@ -1041,15 +1263,25 @@ fn get_chunks_from_cursor(
             source: chunk.source.clone(),
             chunk_id: chunk.chunk_id,
         };
-        out.push(HydratedChunk {
+        let group_index = if let Some(index) = document_indexes.get(&document) {
+            *index
+        } else {
+            let index = documents.len();
+            document_indexes.insert(document.clone(), index);
+            documents.push(HydratedDocument {
+                document,
+                doc_type: chunk.doc_type.clone(),
+                title: chunk.title.clone(),
+                date: chunk.date.clone(),
+                canonical_url: chunk.canonical_url.clone(),
+                chunks: Vec::new(),
+            });
+            index
+        };
+        documents[group_index].chunks.push(HydratedChunk {
             chunk: chunk_ref(&generation, &chunk.source, chunk.chunk_id)?,
             requested: requested_set.contains(&key),
-            document,
-            doc_type: chunk.doc_type.clone(),
-            title: chunk.title.clone(),
-            date: chunk.date.clone(),
             anchor: chunk.anchor.clone(),
-            canonical_url: chunk.canonical_url,
             text: body,
             text_start: (start != 0 || !complete).then_some(start),
             text_complete: (start != 0 || !complete).then_some(complete),
@@ -1072,40 +1304,20 @@ fn get_chunks_from_cursor(
             break;
         }
     }
-    let next_call = next.as_ref().map(get_chunks_next_call).transpose()?;
     let mut meta = serde_json::Map::new();
-    if next.is_some() {
+    if let Some(next) = next.as_ref() {
         meta.insert("truncated".to_string(), JsonValue::Bool(true));
-        if let Some(call) = next_call.as_ref() {
-            meta.insert("next_call".to_string(), JsonValue::String(call.to_string()));
-        }
+        meta.insert(
+            "next_cursor".to_string(),
+            JsonValue::String(encode_get_chunks_cursor(next)?),
+        );
     }
     let mut response = serde_json::Map::new();
-    response.insert("requested".to_string(), serde_json::to_value(chunks)?);
-    response.insert(
-        "context".to_string(),
-        json!({
-            "before": opts.before,
-            "after": opts.after,
-            "max_chars": max_chars,
-        }),
-    );
-    response.insert("chunks".to_string(), serde_json::to_value(&out)?);
+    response.insert("documents".to_string(), serde_json::to_value(&documents)?);
     if !meta.is_empty() {
         response.insert("meta".to_string(), JsonValue::Object(meta));
     }
-    Ok(serde_json::to_string_pretty(&JsonValue::Object(response))?)
-}
-
-fn get_chunks_next_call(cursor: &GetChunksCursor) -> Result<String> {
-    let chunks = serde_json::to_string(&cursor.chunks)?;
-    Ok(format!(
-        "get_chunks(chunks={chunks}, before={}, after={}, max_chars={}, cursor={})",
-        cursor.before,
-        cursor.after,
-        cursor.max_chars,
-        serde_json::to_string(&encode_get_chunks_cursor(cursor)?)?
-    ))
+    Ok(serde_json::to_string(&JsonValue::Object(response))?)
 }
 
 fn chunk_ranges_in_request_order(
@@ -1188,7 +1400,7 @@ pub(crate) fn get_asset(asset: AssetRef) -> Result<JsonValue> {
     let conn = open_read()?;
     let mut stmt = conn.prepare(
         r#"
-        SELECT native_id, media_type, alt, title, data
+        SELECT native_id, media_type, alt, title, length(data) AS byte_len, data
         FROM document_assets
         WHERE source_id = ? AND asset_id = ?
         "#,
@@ -1206,8 +1418,15 @@ pub(crate) fn get_asset(asset: AssetRef) -> Result<JsonValue> {
     let media_type: Option<String> = row.get("media_type")?;
     let alt: Option<String> = row.get("alt")?;
     let title: Option<String> = row.get("title")?;
+    let bytes = usize::try_from(row.get::<_, i64>("byte_len")?)
+        .context("stored asset size exceeds the public platform range")?;
+    if bytes > MAX_PUBLIC_ASSET_BYTES {
+        bail!("asset exceeds the public response byte limit");
+    }
     let data: Vec<u8> = row.get("data")?;
-    let bytes = data.len();
+    if data.len() != bytes {
+        bail!("stored asset size changed while it was read");
+    }
 
     let mime = media_type.unwrap_or_else(|| "application/octet-stream".to_string());
     let caption = match alt.as_deref().or(title.as_deref()) {
@@ -1240,9 +1459,93 @@ pub(crate) fn pit_to_date(pit: &str) -> Option<String> {
     ))
 }
 
-pub(crate) fn get_doc_anchors(document: DocumentId) -> Result<String> {
+pub(crate) struct GetDocAnchorsOptions {
+    pub(crate) max_items: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+struct AnchorsCursor {
+    request_sha256: String,
+    item: usize,
+}
+
+#[derive(Serialize)]
+struct AnchorsRequestBinding<'a> {
+    generation: &'a str,
+    document: &'a DocumentId,
+    max_items: usize,
+}
+
+fn encode_anchors_cursor(cursor: &AnchorsCursor) -> Result<String> {
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor)?))
+}
+
+fn decode_anchors_cursor(value: &str) -> Result<AnchorsCursor> {
+    if value.len() > 512 {
+        bail!("get_doc_anchors cursor is too large");
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(value)
+        .context("invalid get_doc_anchors cursor encoding")?;
+    let cursor: AnchorsCursor =
+        serde_json::from_slice(&bytes).context("invalid get_doc_anchors cursor payload")?;
+    if cursor.request_sha256.len() != 64
+        || !cursor
+            .request_sha256
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+    {
+        bail!("invalid get_doc_anchors cursor request binding");
+    }
+    Ok(cursor)
+}
+
+fn take_anchor_page(
+    values: &[JsonValue],
+    offset: &mut usize,
+    remaining: &mut usize,
+) -> Vec<JsonValue> {
+    if *offset >= values.len() {
+        *offset -= values.len();
+        return Vec::new();
+    }
+    if *remaining == 0 {
+        return Vec::new();
+    }
+    let start = *offset;
+    *offset = 0;
+    let take = (*remaining).min(values.len() - start);
+    *remaining -= take;
+    values[start..start + take].to_vec()
+}
+
+pub(crate) fn get_doc_anchors(
+    document: DocumentId,
+    opts: GetDocAnchorsOptions,
+    cursor: Option<&str>,
+) -> Result<String> {
     validate_source(&document.source)?;
     let generation = active_generation()?;
+    let max_items = opts.max_items.unwrap_or(DEFAULT_ANCHOR_MAX_ITEMS);
+    if max_items == 0 || max_items > HARD_ANCHOR_MAX_ITEMS {
+        bail!("max_items must be between 1 and {HARD_ANCHOR_MAX_ITEMS}");
+    }
+    let expected_request_sha256 = request_sha256(&AnchorsRequestBinding {
+        generation: &generation,
+        document: &document,
+        max_items,
+    })?;
+    let cursor = cursor.map(decode_anchors_cursor).transpose()?;
+    if cursor
+        .as_ref()
+        .is_some_and(|cursor| cursor.request_sha256 != expected_request_sha256)
+    {
+        bail!("get_doc_anchors cursor does not match document or max_items");
+    }
+    let cursor = cursor.unwrap_or(AnchorsCursor {
+        request_sha256: expected_request_sha256.clone(),
+        item: 0,
+    });
     let conn = open_read()?;
     let mut stmt = conn.prepare(
         r#"
@@ -1398,26 +1701,60 @@ pub(crate) fn get_doc_anchors(document: DocumentId) -> Result<String> {
             }
         }
     }
-    let (cited_by, cited_by_total) = load_cited_by(&conn, &document)?;
+    let local_total = in_doc.len() + related_docs.len() + historical_versions.len();
+    let mut offset = cursor.item;
+    let mut remaining = max_items;
+    let in_doc_page = take_anchor_page(&in_doc, &mut offset, &mut remaining);
+    let related_docs_page = take_anchor_page(&related_docs, &mut offset, &mut remaining);
+    let historical_versions_page =
+        take_anchor_page(&historical_versions, &mut offset, &mut remaining);
+    let (cited_by_page, cited_by_total) = load_cited_by_page(&conn, &document, offset, remaining)?;
+    let total_items = local_total
+        .checked_add(usize::try_from(cited_by_total)?)
+        .ok_or_else(|| anyhow!("anchor item count overflow"))?;
+    if cursor.item > total_items || (cursor.item == total_items && total_items != 0) {
+        bail!("get_doc_anchors cursor is beyond the document navigation set");
+    }
+    let returned = in_doc_page.len()
+        + related_docs_page.len()
+        + historical_versions_page.len()
+        + cited_by_page.len();
     let mut response = serde_json::Map::new();
-    response.insert("document".to_string(), serde_json::to_value(document)?);
-    response.insert("in_doc".to_string(), JsonValue::Array(in_doc));
-    response.insert("related_docs".to_string(), JsonValue::Array(related_docs));
+    response.insert(
+        "document".to_string(),
+        serde_json::to_value(document.clone())?,
+    );
+    response.insert("in_doc".to_string(), JsonValue::Array(in_doc_page));
+    response.insert(
+        "related_docs".to_string(),
+        JsonValue::Array(related_docs_page),
+    );
     response.insert(
         "historical_versions".to_string(),
-        JsonValue::Array(historical_versions),
+        JsonValue::Array(historical_versions_page),
     );
-    response.insert("cited_by".to_string(), JsonValue::Array(cited_by.clone()));
-    // Only surface the total when truncation actually hid citers — keeps
-    // the wire quiet for the common case where the agent is seeing the
-    // whole list.
-    if (cited_by_total as usize) > cited_by.len() {
+    response.insert("cited_by".to_string(), JsonValue::Array(cited_by_page));
+    let next_item = cursor.item + returned;
+    if next_item < total_items {
         response.insert(
-            "cited_by_total".to_string(),
-            JsonValue::Number(serde_json::Number::from(cited_by_total)),
+            "meta".to_string(),
+            json!({
+                "truncated": true,
+                "next_cursor": encode_anchors_cursor(&AnchorsCursor {
+                    request_sha256: expected_request_sha256,
+                    item: next_item,
+                })?,
+                "total_items": total_items,
+                "section_totals": {
+                    "in_doc": in_doc.len(),
+                    "related_docs": related_docs.len(),
+                    "historical_versions": historical_versions.len(),
+                    "cited_by": cited_by_total,
+                }
+            }),
         );
     }
-    Ok(serde_json::to_string_pretty(&JsonValue::Object(response))?)
+    Ok(serde_json::to_string(&JsonValue::Object(response))?)
 }
 
 pub(crate) fn resolve_in_doc_anchor_chunks(
@@ -1557,9 +1894,11 @@ pub(crate) fn derive_citations(conn: &Connection, source_id: &SourceId) -> Resul
     Ok(())
 }
 
-pub(crate) fn load_cited_by(
+pub(crate) fn load_cited_by_page(
     conn: &Connection,
     document: &DocumentId,
+    offset: usize,
+    limit: usize,
 ) -> Result<(Vec<JsonValue>, i64)> {
     validate_source(&document.source)?;
     let total: i64 = conn.query_row(
@@ -1582,14 +1921,15 @@ pub(crate) fn load_cited_by(
         JOIN documents d
           ON d.source_id = c.source_id AND d.native_id = c.source_native_id
         ORDER BY d.date DESC NULLS LAST, c.source_id ASC, c.source_native_id ASC
-        LIMIT ?
+        LIMIT ? OFFSET ?
         "#,
     )?;
     let rows = stmt.query_map(
         params![
             document.source.as_str(),
             document.native_id,
-            CITED_BY_LIMIT as i64
+            i64::try_from(limit)?,
+            i64::try_from(offset)?,
         ],
         |row| {
             let source: String = row.get("source_id")?;
@@ -1644,27 +1984,76 @@ mod tests {
     }
 
     #[test]
-    fn chunk_cursor_round_trips_all_request_state() -> Result<()> {
-        let cursor = GetChunksCursor {
-            chunks: vec![chunk(7), chunk(9), chunk(7)],
-            before: 2,
-            after: 3,
-            max_chars: 1234,
+    fn compact_cursors_round_trip_bound_state() -> Result<()> {
+        let chunks = GetChunksCursor {
+            request_sha256: "a".repeat(64),
             item: 4,
             text_offset: 55,
         };
+        let encoded = encode_get_chunks_cursor(&chunks)?;
+        assert!(encoded.len() < 200);
+        assert_eq!(decode_get_chunks_cursor(&encoded)?, chunks);
+
+        let fetch = FetchCursor {
+            request_sha256: "b".repeat(64),
+            content_sha256: "c".repeat(64),
+            item: 2,
+            text_offset: 17,
+        };
+        assert_eq!(decode_fetch_cursor(&encode_fetch_cursor(&fetch)?)?, fetch);
+
+        let anchors = AnchorsCursor {
+            request_sha256: "d".repeat(64),
+            item: 75,
+        };
         assert_eq!(
-            decode_get_chunks_cursor(&encode_get_chunks_cursor(&cursor)?)?,
-            cursor
+            decode_anchors_cursor(&encode_anchors_cursor(&anchors)?)?,
+            anchors
         );
-        let call = get_chunks_next_call(&cursor)?;
-        assert!(call.contains("chunks=[{"));
-        assert!(call.contains("\"generation\":\"generation-1\""));
-        assert!(call.contains("\"source\":\"ato\""));
-        assert!(call.contains("\"chunk_id\":7"));
-        assert!(call.contains("before=2"));
-        assert!(call.contains("after=3"));
-        assert!(call.contains("max_chars=1234"));
+        Ok(())
+    }
+
+    #[test]
+    fn fetch_pages_are_character_bounded_lossless_and_content_bound() -> Result<()> {
+        let chunks = vec![
+            FetchedSourceChunk {
+                ord: 0,
+                anchor: Some("a".to_string()),
+                text: "abc😊def".to_string(),
+            },
+            FetchedSourceChunk {
+                ord: 1,
+                anchor: Some("b".to_string()),
+                text: "ghij".to_string(),
+            },
+        ];
+        let request = "a".repeat(64);
+        let content = "b".repeat(64);
+        let mut cursor = None;
+        let mut combined = String::new();
+        for _ in 0..3 {
+            let (page, next) = paginate_fetched_chunks(&chunks, 4, &request, &content, cursor)?;
+            assert!(
+                page.iter()
+                    .map(|chunk| chunk.text.chars().count())
+                    .sum::<usize>()
+                    <= 4
+            );
+            for chunk in page {
+                combined.push_str(&chunk.text);
+            }
+            cursor = next;
+        }
+        assert_eq!(combined, "abc😊defghij");
+        assert!(cursor.is_none());
+
+        let changed = FetchCursor {
+            request_sha256: request.clone(),
+            content_sha256: "c".repeat(64),
+            item: 0,
+            text_offset: 0,
+        };
+        assert!(paginate_fetched_chunks(&chunks, 4, &request, &content, Some(changed)).is_err());
         Ok(())
     }
 

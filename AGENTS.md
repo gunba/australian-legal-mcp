@@ -166,11 +166,14 @@ scripts/deploy-generation.sh \
   --host legal-mcp-publisher@HOST
 ```
 
-Version 0.20.1 accepts schema 12 only. Chunker-format-9 flat-int8 generation
-`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33` is
-active on the Linode with its matching image. Cross the schema-11 boundary only
-through the atomic pair coordinator. The v0.19.11/schema-11 v22 pair and Arroy
-v20 remain installed for rollback. Retain the local v19 parent with its matching
+Version 0.20.2 accepts schema 12 only and reuses chunker-format-9 flat-int8
+generation
+`624e214456dbb58b5ac231be5f296fa6079c49b9cb6e57fc8a22f1a5116dca33`.
+It changes only model-facing response bounds, pagination, and compactness; it
+must not rebuild the corpus. The Linode remains on v0.20.1 until the matching
+v0.20.2 image and host tools pass release and deployment gates. Cross the
+schema-11 boundary only through the atomic pair coordinator. The
+v0.19.11/schema-11 v22 pair and Arroy v20 remain installed for rollback. Retain the local v19 parent with its matching
 v0.18.1 binary/image as the schema-10 disaster-recovery fallback; a schema-11
 binary must not attempt to roll back to schema 10.
 

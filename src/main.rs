@@ -56,7 +56,7 @@ use legal_model::{AssetRef, ChunkRef, DocumentId, SourceId};
 use legal_source::source_registry;
 use retrieval::{
     fetch, get_asset, get_chunks, get_definition, get_doc_anchors, pit_to_date, GetChunksOptions,
-    GetDefinitionOptions,
+    GetDefinitionOptions, GetDocAnchorsOptions,
 };
 use search::{search_cli, search_with_request_timing, SearchOptions};
 use search_timing::{SearchRequestTiming, SearchTimings};
@@ -74,7 +74,7 @@ use source_update::{run_source_updates, SourceUpdateMode, SourceUpdateRequest};
 
 pub(crate) const APP_NAME: &str = "australian-legal-mcp";
 pub(crate) const DEFAULT_K: usize = 8;
-pub(crate) const MAX_K: usize = 50;
+pub(crate) const MAX_K: usize = 20;
 /// Cap on the `title_hits` sidebar `search` returns alongside chunk hits.
 /// Direct doc_id / ATO-link matches always lead; the BM25 title remainder
 /// fills the rest.
@@ -325,7 +325,13 @@ enum Command {
     /// Example: `legal://ato/JUD%2F2025ATC20-969%2F00002`.
     /// The cleaned HTML is chunked the same way the build pipeline chunks
     /// corpus docs, so live docs read like corpus docs.
-    Fetch { uri: String },
+    Fetch {
+        uri: String,
+        #[arg(long)]
+        max_chars: Option<usize>,
+        #[arg(long)]
+        cursor: Option<String>,
+    },
     /// In-binary build orchestrator. Reads one committed workspace for every
     /// registered source, normalizes and embeds the authoritative snapshots,
     /// then writes the unified database, source ANN and lexical sidecars, and
@@ -469,15 +475,6 @@ enum SortBy {
     Recency,
 }
 
-impl SortBy {
-    fn as_str(self) -> &'static str {
-        match self {
-            SortBy::Relevance => "relevance",
-            SortBy::Recency => "recency",
-        }
-    }
-}
-
 #[derive(Clone, Copy, ValueEnum, PartialEq, Eq)]
 enum SearchMode {
     Hybrid,
@@ -522,6 +519,10 @@ fn main() -> Result<()> {
             if require_ready_corpus && !corpus_ready {
                 bail!("--require-ready-corpus refuses to start without a ready generation");
             }
+            // The generation is immutable for this process. Render public stats
+            // once so a model request does not reopen and revalidate every ANN
+            // and lexical sidecar.
+            let cached_stats = corpus_ready.then(stats).transpose()?;
             let http_auth = HttpAuth::from_env()?;
             if require_http_auth && !http_auth.is_enabled() {
                 bail!(
@@ -535,6 +536,7 @@ fn main() -> Result<()> {
             }
             let state = ServerState {
                 cached_instructions,
+                cached_stats,
                 http_auth,
                 allow_non_loopback_peers: network_scope == HttpNetworkScope::Container,
                 ..Default::default()
@@ -552,6 +554,24 @@ fn main() -> Result<()> {
                     .encode_query_embedding("Australian legal service readiness")
                     .context("loading and executing the active semantic model before serving")?;
                 if require_ready_corpus {
+                    state.ensure_corpus_generation_unchanged()?;
+                    // Strict startup validation and model loading read large files
+                    // after ANN mappings are opened. Materialize each source's
+                    // immutable default eligibility bitmap, then fault the validated
+                    // ANN pages in last so the first broad vector scan cannot inherit
+                    // a multi-second cold database or page-cache tail.
+                    let started = Instant::now();
+                    let (bytes, eligible_rows) = search::prewarm_default_vector_search()
+                        .context("prewarming default vector search before serving")?;
+                    eprintln!(
+                        "{}",
+                        json!({
+                            "event": "vector-prewarm",
+                            "bytes": bytes,
+                            "eligible_rows": eligible_rows,
+                            "duration_ms": started.elapsed().as_millis(),
+                        })
+                    );
                     state.ensure_corpus_generation_unchanged()?;
                 }
                 true
@@ -743,9 +763,13 @@ fn main() -> Result<()> {
             path_prefix.as_deref(),
             &out,
         ),
-        Command::Fetch { uri } => {
+        Command::Fetch {
+            uri,
+            max_chars,
+            cursor,
+        } => {
             validate_fetch_uri(&uri)?;
-            println!("{}", fetch(&uri)?);
+            println!("{}", fetch(&uri, max_chars, cursor.as_deref())?);
             Ok(())
         }
         Command::Build {
@@ -852,6 +876,9 @@ struct ServerState {
     // The corpus is immutable for the server lifetime. Local activation takes
     // effect after a restart, so one render per process is correct.
     cached_instructions: String,
+    // Public stats are immutable for the server lifetime and expensive to
+    // reconstruct because readiness spans every source sidecar.
+    cached_stats: Option<String>,
     ready: AtomicBool,
     request_sequence: AtomicU64,
     http_auth: HttpAuth,
@@ -867,6 +894,7 @@ impl ServerState {
             corpus_generation: config::active_generation_key().ok().flatten(),
             live_db_seal: crate::db::LiveDbSeal::capture().ok(),
             cached_instructions: String::new(),
+            cached_stats: None,
             ready: AtomicBool::new(false),
             request_sequence: AtomicU64::new(0),
             http_auth: HttpAuth::default(),
@@ -882,11 +910,16 @@ impl ServerState {
             corpus_generation: config::active_generation_key().ok().flatten(),
             live_db_seal: crate::db::LiveDbSeal::capture().ok(),
             cached_instructions: String::new(),
+            cached_stats: None,
             ready: AtomicBool::new(false),
             request_sequence: AtomicU64::new(0),
             http_auth: HttpAuth::default(),
             allow_non_loopback_peers: false,
         }
+    }
+
+    fn public_stats(&self) -> Result<String> {
+        self.cached_stats.clone().map_or_else(stats, Ok)
     }
 
     fn encode_query_embedding(&self, query: &str) -> Result<[i8; EMBEDDING_DIM]> {
@@ -2257,11 +2290,13 @@ fn validate_tool_call(params: &JsonValue) -> Result<()> {
             parse_asset(asset, "asset")?;
         }
         "get_doc_anchors" => {
-            reject_unknown_args(&["document"])?;
+            reject_unknown_args(&["document", "max_items", "cursor"])?;
             let document = args
                 .get("document")
                 .ok_or_else(|| anyhow!("missing required object argument `document`"))?;
             parse_document(document, "document")?;
+            bounded_u64("max_items", 1, Some(100))?;
+            optional_string("cursor")?;
         }
         "get_chunks" => {
             reject_unknown_args(&["chunks", "before", "after", "max_chars", "cursor"])?;
@@ -2270,12 +2305,12 @@ fn validate_tool_call(params: &JsonValue) -> Result<()> {
                 .get("chunks")
                 .and_then(JsonValue::as_array)
                 .map_or(0, Vec::len);
-            if !(1..=100).contains(&chunk_count) {
-                bail!("`chunks` must contain between 1 and 100 chunk identities");
+            if !(1..=20).contains(&chunk_count) {
+                bail!("`chunks` must contain between 1 and 20 chunk identities");
             }
-            bounded_u64("before", 0, Some(20))?;
-            bounded_u64("after", 0, Some(20))?;
-            bounded_u64("max_chars", 1, Some(200_000))?;
+            bounded_u64("before", 0, Some(10))?;
+            bounded_u64("after", 0, Some(10))?;
+            bounded_u64("max_chars", 1, Some(50_000))?;
             optional_string("cursor")?;
         }
         "get_definition" => {
@@ -2289,8 +2324,10 @@ fn validate_tool_call(params: &JsonValue) -> Result<()> {
             reject_unknown_args(&[])?;
         }
         "fetch" => {
-            reject_unknown_args(&["uri"])?;
+            reject_unknown_args(&["uri", "max_chars", "cursor"])?;
             require_string("uri")?;
+            bounded_u64("max_chars", 1, Some(50_000))?;
+            optional_string("cursor")?;
             validate_fetch_uri(
                 args.get("uri")
                     .and_then(JsonValue::as_str)
@@ -2350,7 +2387,13 @@ fn call_tool(
                     .ok_or_else(|| anyhow!("missing required object argument `document`"))?,
                 "document",
             )?;
-            get_doc_anchors(document)?
+            get_doc_anchors(
+                document,
+                GetDocAnchorsOptions {
+                    max_items: optional_usize(&args, "max_items"),
+                },
+                args.get("cursor").and_then(JsonValue::as_str),
+            )?
         }
         "get_chunks" => {
             let chunks = args
@@ -2385,11 +2428,15 @@ fn call_tool(
                 },
             )?
         }
-        "stats" => stats()?,
+        "stats" => state.public_stats()?,
         "fetch" => {
             let uri = required_str(&args, "uri")?;
             validate_fetch_uri(uri)?;
-            fetch(uri)?
+            fetch(
+                uri,
+                optional_usize(&args, "max_chars"),
+                args.get("cursor").and_then(JsonValue::as_str),
+            )?
         }
         _ => bail!("unknown tool: {name}"),
     };
@@ -2527,7 +2574,7 @@ pub(crate) fn optional_string_array(args: &JsonValue, name: &str) -> Result<Opti
     Ok(Some(out))
 }
 
-const LEGAL_MCP_USE_INSTRUCTIONS: &str = r##"Use `search` first; hits carry typed `document` and generation-bound `chunk` identities accepted directly by follow-up tools. Call `get_chunks` for text and `get_doc_anchors` for navigation. `[doc:X]` and `[asset:X]` markers use canonical source-qualified public references; `[fetch:X]` uses a canonical `legal://` URI. For historical, withdrawn, or superseded material set `current_only=false` and `include_old=true`."##;
+const LEGAL_MCP_USE_INSTRUCTIONS: &str = r##"Use `search` first; start with k<=8 and set `include_snippet=false` when you will call `get_chunks`. Hits carry typed `document` and generation-bound `chunk` identities. Use `get_chunks` for text and `get_doc_anchors` for navigation. Keep character/item limits at their defaults and follow `meta.next_cursor` with the same arguments to continue. `[doc:X]` and `[asset:X]` are canonical source-qualified references; `[fetch:X]` is a canonical `legal://` URI."##;
 
 // Server instructions are built dynamically at start time from corpus
 // stats so the agent sees up-to-date corpus shape without restart-time config.
@@ -2628,25 +2675,25 @@ fn tool_descriptors() -> JsonValue {
     json!([
         {
             "name": "search",
-            "description": "Search one source; returns document and chunk refs.",
+            "description": "Search one source; return typed refs.",
             "annotations": read_only_annotations.clone(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": {"type": "string", "minLength": 1},
                     "source": source_schema.clone(),
-                    "k": {"type": "integer", "minimum": 1, "maximum": 50},
+                    "k": {"type": "integer", "minimum": 1, "maximum": 20, "default": 8},
                     "types": {"type": "array", "items": {"type": "string"}},
                     "date_from": {"type": "string"},
                     "date_to": {"type": "string"},
                     "doc_scope": {"type": "string"},
-                    "mode": {"type": "string", "enum": ["hybrid", "vector", "keyword"]},
-                    "sort_by": {"type": "string", "enum": ["relevance", "recency"]},
-                    "include_old": {"type": "boolean"},
-                    "current_only": {"type": "boolean"},
+                    "mode": {"type": "string", "enum": ["hybrid", "vector", "keyword"], "default": "hybrid"},
+                    "sort_by": {"type": "string", "enum": ["relevance", "recency"], "default": "relevance"},
+                    "include_old": {"type": "boolean", "default": false},
+                    "current_only": {"type": "boolean", "default": true},
                     "similar_to_chunk": chunk_schema.clone(),
                     "seed_text": {"type": "string"},
-                    "include_snippet": {"type": "boolean"}
+                    "include_snippet": {"type": "boolean", "default": true}
                 },
                 "required": ["query", "source"],
                 "additionalProperties": false
@@ -2654,7 +2701,7 @@ fn tool_descriptors() -> JsonValue {
         },
         {
             "name": "get_asset",
-            "description": "Resolve a typed asset to bytes and caption.",
+            "description": "Resolve a typed image asset up to 5 MiB to bytes and a caption.",
             "annotations": read_only_annotations.clone(),
             "inputSchema": {
                 "type": "object",
@@ -2667,12 +2714,14 @@ fn tool_descriptors() -> JsonValue {
         },
         {
             "name": "get_doc_anchors",
-            "description": "Return anchors, links, PiT-qualified ATO history URLs, and citations.",
+            "description": "Return paged document navigation.",
             "annotations": read_only_annotations.clone(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "document": document_schema.clone()
+                    "document": document_schema.clone(),
+                    "max_items": {"type": "integer", "minimum": 1, "maximum": 100, "default": 50},
+                    "cursor": {"type": "string"}
                 },
                 "required": ["document"],
                 "additionalProperties": false
@@ -2680,15 +2729,15 @@ fn tool_descriptors() -> JsonValue {
         },
         {
             "name": "get_chunks",
-            "description": "Fetch typed chunks and optional neighbours; follow meta.next_call.",
+            "description": "Return paged, grouped chunk evidence.",
             "annotations": read_only_annotations.clone(),
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "chunks": {"type": "array", "items": chunk_schema, "minItems": 1, "maxItems": 100},
-                    "before": {"type": "integer", "minimum": 0, "maximum": 20},
-                    "after": {"type": "integer", "minimum": 0, "maximum": 20},
-                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 200000},
+                    "chunks": {"type": "array", "items": chunk_schema, "minItems": 1, "maxItems": 20},
+                    "before": {"type": "integer", "minimum": 0, "maximum": 10, "default": 0},
+                    "after": {"type": "integer", "minimum": 0, "maximum": 10, "default": 0},
+                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 50000, "default": 20000},
                     "cursor": {"type": "string"}
                 },
                 "required": ["chunks"],
@@ -2705,7 +2754,7 @@ fn tool_descriptors() -> JsonValue {
                     "term": {"type": "string", "minLength": 1},
                     "source": source_schema,
                     "context_document": document_schema,
-                    "max_defs": {"type": "integer", "minimum": 1, "maximum": 20}
+                    "max_defs": {"type": "integer", "minimum": 1, "maximum": 20, "default": 5}
                 },
                 "required": ["term", "source"],
                 "additionalProperties": false
@@ -2723,12 +2772,14 @@ fn tool_descriptors() -> JsonValue {
         },
         {
             "name": "fetch",
-            "description": "Live-fetch a canonical legal:// URI from a fetch marker.",
+            "description": "Live-fetch a paged canonical legal:// URI.",
             "annotations": live_fetch_annotations,
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "uri": {"type": "string", "minLength": 1}
+                    "uri": {"type": "string", "minLength": 1},
+                    "max_chars": {"type": "integer", "minimum": 1, "maximum": 50000, "default": 20000},
+                    "cursor": {"type": "string"}
                 },
                 "required": ["uri"],
                 "additionalProperties": false
@@ -2763,6 +2814,10 @@ mod tests {
 
     fn test_source() -> legal_model::SourceId {
         TEST_SOURCE_ID.parse().expect("valid test source")
+    }
+
+    fn test_doc_anchors(document: DocumentId) -> Result<String> {
+        get_doc_anchors(document, GetDocAnchorsOptions { max_items: None }, None)
     }
 
     #[test]
@@ -3247,7 +3302,12 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let payload: JsonValue = serde_json::from_str(&stats()?)?;
+            let rendered = stats()?;
+            assert!(
+                !rendered.contains('\n'),
+                "public stats must be compact JSON"
+            );
+            let payload: JsonValue = serde_json::from_str(&rendered)?;
             let top_level_keys = payload
                 .as_object()
                 .expect("stats payload is an object")
@@ -3269,7 +3329,6 @@ mod tests {
                     "search_modes",
                     "semantic_search_ready",
                     "source_stats",
-                    "sources",
                 ])
             );
             let ato_keys = payload["source_stats"]["ato"]
@@ -3287,7 +3346,6 @@ mod tests {
                     "display_name",
                     "documents",
                     "lexical_search_ready",
-                    "prefix_breakdown",
                     "semantic_search_ready",
                     "source_id",
                     "types",
@@ -3316,16 +3374,14 @@ mod tests {
                 json!({"EV": 1, "PAC": 3})
             );
             assert_eq!(payload["source_stats"]["frl"]["types"], json!({"Act": 2}));
-            assert_eq!(
-                payload["source_stats"]["ato"]["prefix_breakdown"],
-                json!([{"prefix": "PAC", "doc_count": 3, "description": "Legislation"}])
-            );
-            assert!(
-                payload["source_stats"]["frl"]
-                    .get("prefix_breakdown")
-                    .is_none(),
-                "flat source prefix metadata must not be parsed or emitted"
-            );
+            for source in ["ato", "frl"] {
+                assert!(
+                    payload["source_stats"][source]
+                        .get("prefix_breakdown")
+                        .is_none(),
+                    "prefix metadata must not enter compact public stats"
+                );
+            }
             assert_eq!(
                 payload["default_search_policy"],
                 json!({
@@ -3492,6 +3548,19 @@ mod tests {
                 asset_bytes,
             ],
         )?;
+        conn.execute(
+            "INSERT INTO document_assets
+                (source_id, asset_id, native_id, media_type, alt, title, sha256, data)
+             VALUES (?1, ?2, ?3, ?4, NULL, NULL, ?5, zeroblob(?6))",
+            params![
+                TEST_SOURCE_ID,
+                "DOC_HTML/oversized",
+                "DOC_HTML",
+                "image/png",
+                "0".repeat(64),
+                i64::try_from(retrieval::MAX_PUBLIC_ASSET_BYTES + 1)?,
+            ],
+        )?;
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
@@ -3521,6 +3590,10 @@ mod tests {
                 base64::engine::general_purpose::STANDARD.decode(b64)?
             };
             assert_eq!(decoded, asset_bytes);
+
+            let error = get_asset(AssetRef::new(source.clone(), "DOC_HTML/oversized")?)
+                .expect_err("oversized model-facing asset must fail closed");
+            assert!(error.to_string().contains("public response byte limit"));
 
             let missing = get_asset(AssetRef::new(source, "DOC_HTML/missing")?)?;
             let items = missing.as_array().expect("content array");
@@ -3705,6 +3778,28 @@ mod tests {
     }
 
     #[test]
+    fn public_tool_limits_prevent_context_nuking_requests() {
+        let chunk = json!({
+            "generation": TEST_GENERATION,
+            "source": TEST_SOURCE_ID,
+            "chunk_id": 1,
+        });
+        let too_many_chunks = vec![chunk.clone(); 21];
+        for params in [
+            json!({"name": "search", "arguments": {"query": "tax", "source": TEST_SOURCE_ID, "k": 21}}),
+            json!({"name": "get_chunks", "arguments": {"chunks": [chunk.clone()], "max_chars": 50_001}}),
+            json!({"name": "get_chunks", "arguments": {"chunks": too_many_chunks}}),
+            json!({"name": "get_doc_anchors", "arguments": {"document": {"source": TEST_SOURCE_ID, "native_id": "PAC/1"}, "max_items": 101}}),
+            json!({"name": "fetch", "arguments": {"uri": "legal://ato/PAC%2F1", "max_chars": 50_001}}),
+        ] {
+            assert!(
+                validate_tool_call(&params).is_err(),
+                "oversized tool request unexpectedly validated: {params}"
+            );
+        }
+    }
+
+    #[test]
     fn public_tool_protocol_requires_canonical_source_qualified_references() {
         let chunk = json!({
             "generation": TEST_GENERATION,
@@ -3825,20 +3920,26 @@ mod tests {
                     .as_str()
                     .ok_or_else(|| anyhow!("missing get_chunks text result"))?;
                 let body: JsonValue = serde_json::from_str(text)?;
-                for chunk in body["chunks"].as_array().into_iter().flatten() {
-                    combined.push_str(chunk["text"].as_str().unwrap_or_default());
+                assert!(body.get("chunks").is_none());
+                assert!(body.get("requested").is_none());
+                assert!(body.get("context").is_none());
+                for document in body["documents"].as_array().into_iter().flatten() {
+                    assert!(document["title"].is_string());
+                    assert!(document["canonical_url"].is_string());
+                    for chunk in document["chunks"].as_array().into_iter().flatten() {
+                        assert!(chunk.get("document").is_none());
+                        assert!(chunk.get("title").is_none());
+                        assert!(chunk.get("canonical_url").is_none());
+                        combined.push_str(chunk["text"].as_str().unwrap_or_default());
+                    }
                 }
-                let Some(next_call) = body.pointer("/meta/next_call").and_then(JsonValue::as_str)
+                let Some(next_cursor) = body
+                    .pointer("/meta/next_cursor")
+                    .and_then(JsonValue::as_str)
                 else {
                     break;
                 };
-                let encoded = next_call
-                    .split_once("cursor=")
-                    .ok_or_else(|| anyhow!("next_call omitted cursor: {next_call}"))?
-                    .1
-                    .strip_suffix(')')
-                    .ok_or_else(|| anyhow!("next_call was not a complete call: {next_call}"))?;
-                cursor = Some(serde_json::from_str(encoded)?);
+                cursor = Some(next_cursor.to_string());
             }
             assert_eq!(combined, "abcdefghij");
             assert!(cursor.is_none(), "continuation did not terminate");
@@ -4243,6 +4344,14 @@ mod tests {
     }
 
     #[test]
+    fn server_reuses_immutable_public_stats() -> Result<()> {
+        let mut state = ServerState::new();
+        state.cached_stats = Some(r#"{"documents":1}"#.to_string());
+        assert_eq!(state.public_stats()?, r#"{"documents":1}"#);
+        Ok(())
+    }
+
+    #[test]
     fn mcp_tool_descriptors_stay_compact() -> Result<()> {
         let tools = tool_descriptors();
         let array = tools
@@ -4272,8 +4381,11 @@ mod tests {
             .count();
             total_chars += desc_chars + schema_chars;
         }
+        // Explicit safe defaults add a small amount of schema text but prevent
+        // clients from guessing response sizes. Keep the complete seven-tool
+        // schema below 3.2k characters.
         assert!(
-            total_chars <= 3_000,
+            total_chars <= 3_200,
             "MCP tool descriptor payload is too large: {total_chars} chars"
         );
         Ok(())
@@ -4410,98 +4522,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn search_next_call_preserves_current_only_false() -> Result<()> {
-        let source: legal_model::SourceId = TEST_SOURCE_ID.parse()?;
-        let opts = SearchOptions {
-            source: source.clone(),
-            k: 8,
-            types: None,
-            date_from: None,
-            date_to: None,
-            doc_scope: None,
-            mode: SearchMode::Hybrid,
-            sort_by: SortBy::Relevance,
-            include_old: false,
-            current_only: false,
-            max_per_doc: DEFAULT_MAX_PER_DOC,
-            include_snippet: true,
-            similar_to_chunk: None,
-            seed_text: None,
-        };
-        let call = search_next_call("depreciation", 16, &opts)?;
-        assert!(
-            call.contains("current_only=false"),
-            "continuation must preserve withdrawn-doc inclusion; got: {call}"
-        );
-        assert!(
-            call.contains(r#"source="ato""#),
-            "continuation must preserve the selected source; got: {call}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn search_next_call_preserves_seed_text() -> Result<()> {
-        let source: legal_model::SourceId = TEST_SOURCE_ID.parse()?;
-        let opts = SearchOptions {
-            source: source.clone(),
-            k: 8,
-            types: None,
-            date_from: None,
-            date_to: None,
-            doc_scope: None,
-            mode: SearchMode::Hybrid,
-            sort_by: SortBy::Relevance,
-            include_old: false,
-            current_only: true,
-            max_per_doc: DEFAULT_MAX_PER_DOC,
-            include_snippet: true,
-            similar_to_chunk: None,
-            seed_text: Some("an external passage about depreciation"),
-        };
-        let call = search_next_call("ignored", 16, &opts)?;
-        assert!(
-            call.contains(r#"seed_text="an external passage about depreciation""#),
-            "continuation must preserve seed_text; got: {call}"
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn search_next_call_prefers_similar_to_over_seed_text() -> Result<()> {
-        let source: legal_model::SourceId = TEST_SOURCE_ID.parse()?;
-        let chunk = ChunkRef::new(TEST_GENERATION, source.clone(), 42)?;
-        // similar_to_chunk wins if both are set — the continuation must
-        // not also carry seed_text.
-        let opts = SearchOptions {
-            source: source.clone(),
-            k: 8,
-            types: None,
-            date_from: None,
-            date_to: None,
-            doc_scope: None,
-            mode: SearchMode::Vector,
-            sort_by: SortBy::Relevance,
-            include_old: false,
-            current_only: true,
-            max_per_doc: DEFAULT_MAX_PER_DOC,
-            include_snippet: true,
-            similar_to_chunk: Some(chunk),
-            seed_text: Some("should be ignored"),
-        };
-        let call = search_next_call("ignored", 16, &opts)?;
-        assert!(
-            call.contains("similar_to_chunk={"),
-            "continuation must preserve similar_to_chunk; got: {call}"
-        );
-        assert!(
-            !call.contains("seed_text"),
-            "similar_to_chunk wins — seed_text must not appear; got: {call}"
-        );
-        Ok(())
-    }
-
     // ----- W2.4 Hit JSON serialisation skips unset currency fields -----
 
     #[test]
@@ -4515,7 +4535,6 @@ mod tests {
             snippet: Some("snip".to_string()),
             canonical_url: "https://x".to_string(),
             chunk: None,
-            next_call: None,
             withdrawn_date: None,
             superseded_by: None,
             replaces: None,
@@ -4547,7 +4566,6 @@ mod tests {
             snippet: Some("snip".to_string()),
             canonical_url: "https://x".to_string(),
             chunk: None,
-            next_call: None,
             withdrawn_date: Some("2025-10-31".to_string()),
             superseded_by: Some(DocumentId::new(TEST_SOURCE_ID.parse()?, "TR 2025/1")?),
             replaces: Some(DocumentId::new(TEST_SOURCE_ID.parse()?, "TR 2021/3")?),
@@ -5295,7 +5313,7 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let json_str = get_doc_anchors(DocumentId::new(test_source(), "DOC_ANCHORS")?)?;
+            let json_str = test_doc_anchors(DocumentId::new(test_source(), "DOC_ANCHORS")?)?;
             let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
             assert_eq!(
                 parsed["document"],
@@ -5378,7 +5396,7 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let json_str = get_doc_anchors(DocumentId::new(test_source(), "DOC_HTML_ANCHORS")?)?;
+            let json_str = test_doc_anchors(DocumentId::new(test_source(), "DOC_HTML_ANCHORS")?)?;
             let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
             assert_eq!(parsed["in_doc"].as_array().unwrap().len(), 1);
             assert_eq!(parsed["in_doc"][0]["label"], json!("Target section"));
@@ -5417,7 +5435,7 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let json_str = get_doc_anchors(DocumentId::new(test_source(), "DOC_PIT")?)?;
+            let json_str = test_doc_anchors(DocumentId::new(test_source(), "DOC_PIT")?)?;
             let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
             let history = parsed["historical_versions"].as_array().unwrap();
             assert_eq!(
@@ -5452,7 +5470,7 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let value: JsonValue = serde_json::from_str(&get_doc_anchors(DocumentId::new(
+            let value: JsonValue = serde_json::from_str(&test_doc_anchors(DocumentId::new(
                 test_source(),
                 "DOC_PIT_MALFORMED",
             )?)?)?;
@@ -5494,7 +5512,6 @@ mod tests {
             snippet: Some("snip".to_string()),
             canonical_url: "https://x".to_string(),
             chunk: Some(ChunkRef::new(TEST_GENERATION, source, 1).expect("valid test chunk")),
-            next_call: None,
             withdrawn_date: None,
             superseded_by: None,
             replaces: None,
@@ -5642,7 +5659,7 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let json_str = get_doc_anchors(DocumentId::new(test_source(), "TARGET")?)?;
+            let json_str = test_doc_anchors(DocumentId::new(test_source(), "TARGET")?)?;
             let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
             let cited_by = parsed["cited_by"].as_array().unwrap();
             assert_eq!(cited_by.len(), 3);
@@ -5662,21 +5679,19 @@ mod tests {
                 cited_by[2]["document"],
                 json!({"source": TEST_SOURCE_ID, "native_id": "CITER_2010"})
             );
-            // Total field omitted when no truncation occurred.
-            assert!(parsed.get("cited_by_total").is_none());
+            assert!(parsed.get("meta").is_none());
             Ok(())
         })?;
         Ok(())
     }
 
     #[test]
-    fn test_get_doc_anchors_cited_by_truncates_with_total() -> Result<()> {
+    fn test_get_doc_anchors_cited_by_paginates_without_loss() -> Result<()> {
         let _lock = lock_test_db();
         let (dir, db) = make_test_db()?;
         let conn = open_write_at(&db)?;
         insert_doc(&conn, "POPULAR")?;
-        // Insert CITED_BY_LIMIT + 5 citers so truncation kicks in.
-        let count = CITED_BY_LIMIT + 5;
+        let count = 105usize;
         for i in 0..count {
             let citer = format!("CITER_{:03}", i);
             insert_doc_full(&conn, &citer, Some("2024-01-01"), None, None, None)?;
@@ -5696,11 +5711,37 @@ mod tests {
         drop(conn);
 
         with_data_dir(dir.path(), || -> Result<()> {
-            let json_str = get_doc_anchors(DocumentId::new(test_source(), "POPULAR")?)?;
-            let parsed: serde_json::Value = serde_json::from_str(&json_str)?;
-            let cited_by = parsed["cited_by"].as_array().unwrap();
-            assert_eq!(cited_by.len(), CITED_BY_LIMIT);
-            assert_eq!(parsed["cited_by_total"], json!(count as i64));
+            let document = DocumentId::new(test_source(), "POPULAR")?;
+            let mut cursor = None;
+            let mut cited = Vec::new();
+            for _ in 0..3 {
+                let json_str = get_doc_anchors(
+                    document.clone(),
+                    GetDocAnchorsOptions {
+                        max_items: Some(50),
+                    },
+                    cursor.as_deref(),
+                )?;
+                let parsed: JsonValue = serde_json::from_str(&json_str)?;
+                cited.extend(parsed["cited_by"].as_array().unwrap().iter().cloned());
+                cursor = parsed
+                    .pointer("/meta/next_cursor")
+                    .and_then(JsonValue::as_str)
+                    .map(str::to_string);
+                if cursor.is_none() {
+                    break;
+                }
+            }
+            assert_eq!(cited.len(), count);
+            assert!(cursor.is_none());
+            assert_eq!(
+                cited[0]["document"],
+                json!({"source": TEST_SOURCE_ID, "native_id": "CITER_000"})
+            );
+            assert_eq!(
+                cited[count - 1]["document"],
+                json!({"source": TEST_SOURCE_ID, "native_id": "CITER_104"})
+            );
             Ok(())
         })?;
         Ok(())

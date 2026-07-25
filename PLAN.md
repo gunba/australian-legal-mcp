@@ -32,11 +32,15 @@ MCP surface remains exactly `search`, `get_chunks`, `get_asset`,
 
 ## Completed foundation
 
-- Unreleased v0.20.1 uses schema 12: payload-only `legal.db`, one deterministic
+- Deployed v0.20.1 uses schema 12: payload-only `legal.db`, one deterministic
   source-only lexical SQLite sidecar per source, strict-only chunk/title FTS,
   winner-only payload hydration, exact filter mappings, and manifest-bound
   corruption checks. Flat-int8 semantic retrieval and exact reranking remain
   unchanged.
+- Unreleased v0.20.2 keeps that generation and ranking, caches compact stats,
+  removes redundant rendered calls and prefix descriptions, groups repeated
+  document metadata, and paginates model-facing text/navigation behind bounded
+  content-bound cursors.
 - Ten official adapters, adaptive acquisition, bounded Federal Chrome CDP,
   transactional workspaces, strict source quality, cleaned HTML,
   links/assets/definitions, deterministic lexical/vector ranking, and exact

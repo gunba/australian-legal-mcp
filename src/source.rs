@@ -11,7 +11,6 @@ use crate::extract::anchors_node_text;
 use crate::legal_source::{source_registry, SourceId};
 use crate::search::ensure_vector_search_ready;
 use crate::semantic::EMBEDDING_MODEL_FILES;
-use crate::source_catalog::ATO_SOURCE_ID;
 use crate::{
     ATO_USER_AGENT, DEFAULT_EXCLUDED_TYPES, EMBEDDING_MODEL_ID, LEGISLATION_TYPE_PREFIXES,
     OLD_CONTENT_CUTOFF, SUPPORTED_SCHEMA_VERSION,
@@ -315,23 +314,6 @@ pub(crate) fn stats() -> Result<String> {
             }
             None => compute_documents_by_type(&conn, source_id)?,
         };
-        // ATO native ids have a stable hierarchical family prefix used by
-        // `doc_scope`. Other source ids are generally flat, so treating the
-        // whole native id as a prefix creates one stats entry per document.
-        let prefix_breakdown = if source_id == ATO_SOURCE_ID {
-            Some(
-                match get_source_meta(&conn, source_id, "prefix_breakdown_json")? {
-                    Some(cached) => {
-                        serde_json::from_str::<Vec<JsonValue>>(&cached).with_context(|| {
-                            format!("parsing cached prefix breakdown for source `{source_id}`")
-                        })?
-                    }
-                    None => collect_prefix_breakdown(&conn, source_id)?,
-                },
-            )
-        } else {
-            None
-        };
         let source_semantic_search_ready =
             ensure_vector_search_ready(&conn, &descriptor.id).is_ok();
         semantic_search_ready &= source_semantic_search_ready;
@@ -350,7 +332,7 @@ pub(crate) fn stats() -> Result<String> {
             })
             .unwrap_or(false);
         lexical_search_ready &= source_lexical_search_ready;
-        let mut source_payload = json!({
+        let source_payload = json!({
             "source_id": source_id,
             "display_name": descriptor.display_name,
             "semantic_search_ready": source_semantic_search_ready,
@@ -361,21 +343,11 @@ pub(crate) fn stats() -> Result<String> {
             "definitions": source_definitions,
             "types": types,
         });
-        if let Some(prefix_breakdown) = prefix_breakdown {
-            source_payload
-                .as_object_mut()
-                .expect("source stats payload is an object")
-                .insert(
-                    "prefix_breakdown".to_string(),
-                    JsonValue::Array(prefix_breakdown),
-                );
-        }
         source_stats.insert(source_id.to_string(), source_payload);
     }
     let payload = json!({
         "active_generation": active_generation_key()?,
         "index_version": get_corpus_meta(&conn, "index_version")?,
-        "sources": descriptors,
         "source_stats": source_stats,
         "semantic_search_ready": semantic_search_ready,
         "lexical_search_ready": lexical_search_ready,
@@ -396,8 +368,7 @@ pub(crate) fn stats() -> Result<String> {
         "chunk_embeddings": embeddings,
         "definitions": definitions,
     });
-    // JSON outputs use serde_json pretty rendering before return/write.
-    Ok(serde_json::to_string_pretty(&payload)?)
+    Ok(serde_json::to_string(&payload)?)
 }
 
 /// Compact report derived only after the caller has strictly validated every
@@ -573,81 +544,6 @@ fn count_source_table(conn: &Connection, source_id: &str, table: &str) -> Result
         .map_err(Into::into)
 }
 
-/// Per-prefix corpus breakdown — doc_id-prefix counts plus a sample-title
-/// description. Replaces the hand-maintained prefix-to-doc-type yaml: the only
-/// signal we trust is the corpus itself.
-///
-/// The description is the leading segment of the first sample title (the part
-/// before ` — ` when present, otherwise the full title), since titles for many
-/// ATO doc types don't carry a doc-type label at all (cases, sections, etc.).
-pub(crate) fn collect_prefix_breakdown(
-    conn: &rusqlite::Connection,
-    source_id: &str,
-) -> Result<Vec<JsonValue>> {
-    // Single-pass window function: partition by docid prefix, compute count
-    // + pick one representative title per prefix. Replaces N+1 selects that
-    // each ran an UPPER(title) LIKE sort over thousands of rows — that
-    // pattern stalled MCP `initialize` on large corpora.
-    //
-    // Title preference: when a prefix has at least one title that doesn't
-    // start with the docid form ("EXM ADEBB74A"), prefer the composed one
-    // ("Explanatory Memorandum — …"). Title scan is case-sensitive — ATO
-    // docid-form titles are always uppercase, so dropping UPPER() saves a
-    // per-row case fold without changing results.
-    let mut stmt = conn.prepare(
-        r#"
-        WITH ranked AS (
-          SELECT
-            CASE
-              WHEN INSTR(native_id, '/') > 0
-                THEN UPPER(SUBSTR(native_id, 1, INSTR(native_id, '/') - 1))
-              ELSE UPPER(native_id)
-            END AS prefix,
-            title,
-            native_id
-          FROM documents
-          WHERE source_id = ?1
-        ),
-        windowed AS (
-          SELECT
-            prefix,
-            title,
-            native_id,
-            COUNT(*) OVER (PARTITION BY prefix) AS doc_count,
-            ROW_NUMBER() OVER (
-              PARTITION BY prefix
-              ORDER BY
-                CASE WHEN title LIKE prefix || ' %' THEN 1 ELSE 0 END,
-                native_id
-            ) AS rn
-          FROM ranked
-        )
-        SELECT prefix, doc_count, title
-        FROM windowed
-        WHERE rn = 1
-        ORDER BY doc_count DESC, prefix ASC
-        "#,
-    )?;
-    let rows = stmt.query_map([source_id], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, i64>(1)?,
-            row.get::<_, Option<String>>(2)?,
-        ))
-    })?;
-    let mut entries: Vec<JsonValue> = Vec::new();
-    for row in rows {
-        let (prefix, count, title) = row?;
-        let description = title.map(|t| description_from_title(&t));
-        entries.push(json!({
-            "prefix": prefix,
-            "doc_count": count,
-            "description": description,
-        }));
-    }
-    Ok(entries)
-}
-
 fn registered_source_ids() -> BTreeSet<SourceId> {
     source_registry()
         .descriptors()
@@ -668,17 +564,6 @@ fn database_source_ids(conn: &Connection) -> Result<BTreeSet<SourceId>> {
         source_ids.insert(source_id);
     }
     Ok(source_ids)
-}
-
-/// Take the part before the first ` — ` em-dash separator if present, else the
-/// full title. ATO ruling titles use that separator to delimit the citation;
-/// for other doc types the title is already the cleanest description we have.
-pub(crate) fn description_from_title(title: &str) -> String {
-    const SEP: &str = " \u{2014} ";
-    match title.find(SEP) {
-        Some(idx) => title[..idx].trim().to_string(),
-        None => title.trim().to_string(),
-    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]

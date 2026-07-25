@@ -2,7 +2,9 @@
 
 Updated 2026-07-25 after the v0.20.1 schema-12 lexical cutover passed its
 atomic production transition and cold reboot proof. The immutable v0.19.11
-schema-11 v22 pair remains installed for rollback.
+schema-11 v22 pair remains installed for rollback. Unreleased v0.20.2 keeps the
+same corpus and retrieval ranking while bounding and compacting model-facing
+responses.
 
 ## Implemented product
 
@@ -217,6 +219,14 @@ Its atomic pair transition, explicit authentication recovery, public
 HarbourGrid, all-seven-tool/all-ten-source probe, and cold reboot recovery all
 passed. Public HarbourGrid p95 was 240.010 ms for hybrid search, 181.286 ms for
 keyword search, and 268.674 ms for retrieval.
+
+A subsequent context audit found warm public search p95 below 250 ms but a
+36.348-second cold Federal ANN scan, a 3.125-second median `stats` call, and
+avoidable response bloat. Version 0.20.2 caches compact stats, removes rendered
+follow-up calls and redundant ATO prefix descriptions, groups chunk metadata,
+uses compact JSON, adds cursor-bound hard limits to chunk, anchor, and live
+fetch pages, and prewarms immutable default eligibility plus ANN pages after
+strict hosted startup. The schema-12 generation is unchanged.
 
 ## V22 released corpus
 

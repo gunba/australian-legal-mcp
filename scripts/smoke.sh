@@ -154,7 +154,7 @@ assert_jq_count "stats.documents > 0" "$stats_json" '.documents' 1
 assert_jq_count "stats.chunks > 0" "$stats_json" '.chunks' 1
 assert_jq_count "stats.chunk_embeddings > 0" "$stats_json" '.chunk_embeddings' 1
 assert_jq_count "stats.definitions > 0" "$stats_json" '.definitions' 1
-assert_jq_count "stats ATO prefix_breakdown items" "$stats_json" '.source_stats.ato.prefix_breakdown | length' 5
+assert_jq_count "stats ATO type inventory" "$stats_json" '.source_stats.ato.types | length' 5
 assert_jq_count "stats ATO documents > 0" "$stats_json" '.source_stats.ato.documents' 1
 assert_jq_count "stats FRL documents > 0" "$stats_json" '.source_stats.frl.documents' 1
 assert_jq_nonempty "stats.index_version" "$stats_json" '.index_version'
@@ -239,9 +239,10 @@ direct_json="$("$BIN" search "TXR/TR20007/NAT/ATO/00001" --source ato --k 1)"
 assert_jq "direct native ID query: exact title hit leads" "$direct_json" \
 	'.title_hits[0].document.native_id' 'TXR/TR20007/NAT/ATO/00001'
 
-# meta.next_call appears when results are truncated.
+# Truncation guidance stays structured and compact.
 truncated_json="$("$BIN" search "deductions" --source ato --k 2)"
-assert_jq_nonempty "search.meta.next_call present" "$truncated_json" '.meta.next_call'
+assert_jq "search.meta.truncated" "$truncated_json" '.meta.truncated' 'true'
+assert_jq_nonempty "search.meta.suggested_k present" "$truncated_json" '.meta.suggested_k'
 
 # ---------------- Section 4: CLI retrieval ----------------
 
@@ -270,7 +271,7 @@ if [[ "$SKIP_NETWORK" != "1" ]]; then
 		assert_jq "fetch: canonical_url" "$fetch_json" '.canonical_url' \
 			'docid=TXR%2FTR20007%2FNAT%2FATO%2F00001'
 		assert_jq "fetch: canonical URI echoed" "$fetch_json" '.uri' "$fetch_uri"
-		assert_jq "fetch: source" "$fetch_json" '.source' 'ato'
+		assert_jq "fetch: source" "$fetch_json" '.document.source' 'ato'
 		assert_jq "fetch: document identity" "$fetch_json" '.document.native_id' \
 			'TXR/TR20007/NAT/ATO/00001'
 	else
@@ -285,9 +286,8 @@ fi
 section "Section 5: MCP HTTP transport"
 
 workdir="$(mktemp -d)"
-source_data_dir="$(printf '%s' "$stats_json" | jq -r '.data_dir // empty' 2>/dev/null)"
-[[ -n "$source_data_dir" ]] || { bad "stats.data_dir missing"; exit 1; }
-export LEGAL_MCP_DATA_DIR="$source_data_dir"
+source_data_dir="${LEGAL_MCP_DATA_DIR:-}"
+[[ -n "$source_data_dir" ]] || { bad "LEGAL_MCP_DATA_DIR missing"; exit 1; }
 
 port="$(free_port)"
 url="http://127.0.0.1:$port/mcp"
@@ -372,9 +372,9 @@ if [[ -n "$first_chunk" ]]; then
 		'{name:"get_chunks", arguments:{chunks:[$chunk], before:1, after:1}}')
 	chunks_resp="$(rpc 5 tools/call "$chunks_args")"
 	chunks_payload="$(printf '%s' "$chunks_resp" | jq -r '.result.content[0].text')"
-	assert_jq_count "tools/call get_chunks: chunks returned" "$chunks_payload" '.chunks | length' 1
+	assert_jq_count "tools/call get_chunks: documents returned" "$chunks_payload" '.documents | length' 1
 	assert_jq_count "tools/call get_chunks: body text present" "$chunks_payload" \
-		'[.chunks[].text] | map(select(. != null and . != "")) | length' 1
+		'[.documents[].chunks[].text] | map(select(. != null and . != "")) | length' 1
 fi
 
 defn_resp="$(rpc 6 tools/call '{"name":"get_definition","arguments":{"term":"trading stock","source":"ato","max_defs":2}}')"

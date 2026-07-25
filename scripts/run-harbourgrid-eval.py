@@ -204,13 +204,41 @@ def main() -> int:
         failures.append("stats did not expose exactly ten registered sources")
     if not stats.get("source_stats", {}).get("ato", {}).get("types"):
         failures.append("stats.source_stats.ato.types is missing")
+    if "prefix_breakdown" in stats.get("source_stats", {}).get("ato", {}):
+        failures.append("stats exposed redundant ATO prefix_breakdown context")
     records.append({"case": "stats", "latency_ms": round(latency, 3), "bytes": size})
+
+    broad_first_latencies: list[float] = []
+    for probe in manifest["broad_source_probes"]:
+        payload, elapsed, _, _ = client.tool(
+            "search",
+            {
+                "source": probe["source"],
+                "mode": "hybrid",
+                "query": probe["query"],
+                "k": 8,
+                "include_snippet": False,
+            },
+        )
+        broad_first_latencies.append(elapsed)
+        hits = payload.get("hits", []) if isinstance(payload, dict) else []
+        if not hits:
+            failures.append(f"broad first probe for {probe['source']} returned no hits")
+        elif any(hit.get("document", {}).get("source") != probe["source"] for hit in hits):
+            failures.append(f"broad first probe escaped source {probe['source']}")
+        records.append(
+            {
+                "case": "broad-first-source",
+                "source": probe["source"],
+                "latency_ms": round(elapsed, 3),
+            }
+        )
 
     keyword_latencies: list[float] = []
     hybrid_latencies: list[float] = []
     retrieval_latencies: list[float] = []
     for case in manifest["search_cases"]:
-        search_args = {"source": case["source"], "mode": case["mode"], "query": case["query"], "doc_scope": case["doc_scope"], "k": 8}
+        search_args = {"source": case["source"], "mode": case["mode"], "query": case["query"], "doc_scope": case["doc_scope"], "k": 8, "include_snippet": False}
         # One unmeasured warm-up establishes immutable range/eligibility caches.
         client.tool("search", search_args)
         payload = None
@@ -228,9 +256,16 @@ def main() -> int:
         else:
             hybrid_latencies.extend(samples)
         chunk = chunk_for_document(payload, expected)
-        chunks, chunk_ms, _, _ = client.tool("get_chunks", {"chunks": [chunk], "before": 2, "after": 8, "max_chars": 100000})
+        chunks, chunk_ms, _, _ = client.tool("get_chunks", {"chunks": [chunk], "before": 2, "after": 8})
         retrieval_latencies.append(chunk_ms)
-        chunk_records = chunks.get("chunks", []) if isinstance(chunks, dict) else []
+        document_records = chunks.get("documents", []) if isinstance(chunks, dict) else []
+        chunk_records = [
+            chunk_record
+            for document_record in document_records
+            if isinstance(document_record, dict)
+            for chunk_record in document_record.get("chunks", [])
+            if isinstance(chunk_record, dict)
+        ]
         text_records = [
             item.get("text", "")
             for item in chunk_records
@@ -266,10 +301,29 @@ def main() -> int:
                         if not valid_image_content(raw_result):
                             failures.append(f"{case['id']}: get_asset returned no valid nonempty image")
         document = {"source": case["source"], "native_id": case["expected_documents"][0]}
-        anchors, anchor_ms, _, _ = client.tool("get_doc_anchors", {"document": document})
-        retrieval_latencies.append(anchor_ms)
-        if not isinstance(anchors, dict) or anchors.get("document") != document:
-            failures.append(f"{case['id']}: anchor response identity mismatch")
+        anchor_cursor = None
+        for anchor_page in range(20):
+            anchor_args = {"document": document}
+            if anchor_cursor:
+                anchor_args["cursor"] = anchor_cursor
+            anchors, anchor_ms, _, _ = client.tool("get_doc_anchors", anchor_args)
+            retrieval_latencies.append(anchor_ms)
+            if not isinstance(anchors, dict) or anchors.get("document") != document:
+                failures.append(f"{case['id']}: anchor response identity mismatch")
+                break
+            returned_items = sum(
+                len(anchors.get(field, []))
+                for field in ("in_doc", "related_docs", "historical_versions", "cited_by")
+                if isinstance(anchors.get(field, []), list)
+            )
+            if returned_items > 50:
+                failures.append(f"{case['id']}: anchor page exceeded its default item bound")
+                break
+            anchor_cursor = anchors.get("meta", {}).get("next_cursor")
+            if not anchor_cursor:
+                break
+        else:
+            failures.append(f"{case['id']}: anchor pagination did not terminate")
         records.append({"case": case["id"], "source": case["source"], "mode": case["mode"], "search_ms": [round(value, 3) for value in samples], "get_chunks_ms": round(chunk_ms, 3)})
 
     definition, elapsed, _, _ = client.tool("get_definition", manifest["definition_case"])
@@ -277,10 +331,33 @@ def main() -> int:
     if not isinstance(definition, dict) or not definition.get("definitions"):
         failures.append("definition case returned no definitions")
 
-    fetched, elapsed, _, _ = client.tool("fetch", manifest["fetch_case"])
-    retrieval_latencies.append(elapsed)
-    if not isinstance(fetched, dict) or fetched.get("uri") != manifest["fetch_case"]["uri"]:
-        failures.append("fetch case returned the wrong canonical URI")
+    fetch_cursor = None
+    fetch_chars = 0
+    for _ in range(100):
+        fetch_args = dict(manifest["fetch_case"])
+        if fetch_cursor:
+            fetch_args["cursor"] = fetch_cursor
+        fetched, elapsed, _, _ = client.tool("fetch", fetch_args)
+        retrieval_latencies.append(elapsed)
+        if not isinstance(fetched, dict) or fetched.get("uri") != manifest["fetch_case"]["uri"]:
+            failures.append("fetch case returned the wrong canonical URI")
+            break
+        page_chars = sum(
+            len(chunk.get("text", ""))
+            for chunk in fetched.get("chunks", [])
+            if isinstance(chunk, dict) and isinstance(chunk.get("text"), str)
+        )
+        if page_chars > 20_000:
+            failures.append("fetch page exceeded its default character bound")
+            break
+        fetch_chars += page_chars
+        fetch_cursor = fetched.get("meta", {}).get("next_cursor")
+        if not fetch_cursor:
+            break
+    else:
+        failures.append("fetch pagination did not terminate")
+    if fetch_chars == 0:
+        failures.append("fetch pagination returned no legal text")
 
     public_endpoint = args.endpoint.startswith("https://")
 
@@ -300,6 +377,7 @@ def main() -> int:
     })
 
     metrics = {
+        "broad_first_max": max(broad_first_latencies),
         "keyword_warm_p95": percentile(keyword_latencies, 0.95),
         "hybrid_warm_p95": percentile(hybrid_latencies, 0.95),
         "retrieval_p95": percentile(retrieval_latencies, 0.95),

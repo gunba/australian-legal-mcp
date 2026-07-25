@@ -129,6 +129,13 @@ def result_summary(text: str) -> str:
             return f"{len(hits)} search hit(s)" + (f"; first: {title}" if title else "")
         if "chunks" in value and isinstance(value["chunks"], list):
             return f"{len(value['chunks'])} chunk(s) returned"
+        if "documents" in value and isinstance(value["documents"], list):
+            chunks = sum(
+                len(document.get("chunks", []))
+                for document in value["documents"]
+                if isinstance(document, dict) and isinstance(document.get("chunks"), list)
+            )
+            return f"{chunks} chunk(s) across {len(value['documents'])} document(s)"
         if "definitions" in value and isinstance(value["definitions"], list):
             return f"{len(value['definitions'])} definition(s) returned"
         if "documents" in value and "chunks" in value:
